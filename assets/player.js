@@ -73,7 +73,9 @@
       var a = prev.questions[q.id], b = next.questions[q.id];
       if (a.status !== "solved" && b.status === "solved" && b.accepted) U.toast("The organizer accepted " + q.id + ". +" + b.earned + " points.");
       if (a.status === "locked" && b.status === "open") U.toast("The organizer unlocked " + q.id + ". You have one more attempt.");
-      if (a.help && !b.help && b.status === "open") U.toast("The organizer marked your help request on " + q.id + " as handled.");
+      if (a.help && !b.help && b.status === "open" && b.wrong > a.wrong) U.toast("The organizer rejected your answer on " + q.id + ". It counts as a wrong answer.");
+      else if (a.help && !b.help && b.status === "locked") U.toast("The organizer rejected your answer on " + q.id + ". The question is now locked.");
+      else if (a.help && !b.help && b.status === "open" && selfAction !== "help_cancel") U.toast("Your approval request on " + q.id + " was closed without a penalty.");
     });
     if (!prev.timer.adminPaused && next.timer.adminPaused) U.toast("The organizer paused your timer.");
     if (prev.timer.adminPaused && next.timer.status === "running") U.toast("The organizer resumed your timer.");
@@ -104,9 +106,12 @@
     setState(res);
   }
 
+  var selfAction = "";
+
   async function act(action, data) {
     if (busy) return null;
     busy = true;
+    selfAction = action;
     renderBusy();
     var res = await api.call(action, Object.assign({ token: token }, data || {}));
     busy = false;
@@ -116,6 +121,7 @@
       return null;
     }
     setState(res);
+    selfAction = "";
     return res;
   }
 
@@ -395,19 +401,21 @@
   function renderHelp(q, qs) {
     if (qs.status !== "open" || S.timer.status === "finished") return "";
     if (qs.help) {
-      return '<div class="help-card sent"><div><div class="hint-name">Help requested at ' + U.clock(qs.help.ts) + "</div>" +
-        '<div class="hint-cost">The organizer can see it and will come to you. This costs no points.' + (qs.help.message ? " Your note: \u201c" + U.esc(qs.help.message) + "\u201d" : "") + "</div></div>" +
-        '<button class="btn btn-sm btn-ghost" data-action="help-cancel" data-busy>Cancel request</button></div>';
+      return '<div class="help-card sent"><div><div class="hint-name">Waiting for approval</div>' +
+        '<div class="hint-cost">You submitted <code class="inline-code">' + U.esc(qs.help.message) + "</code> at " + U.clock(qs.help.ts) +
+        ". The organizer will accept or reject it. A rejected answer counts as a wrong answer.</div></div>" +
+        '<button class="btn btn-sm btn-ghost" data-action="help-cancel" data-busy>Withdraw</button></div>';
     }
     if (helpAsk === q.id) {
-      return '<div class="help-card"><div class="hint-name">Ask the organizer for help</div>' +
-        '<input class="input" id="help-msg" maxlength="200" placeholder="What are you stuck on? (optional)" value="' + U.esc(helpDraft) + '">' +
-        '<div class="hint-confirm" style="color:var(--muted)">Asking for help costs no points.' +
-        '<button class="btn btn-sm btn-primary" data-action="help-send" data-busy>Send request</button>' +
+      return '<div class="help-card"><div class="hint-name">Submit an answer for manual approval</div>' +
+        '<div class="hint-cost" style="width:100%">Use this if you are sure your answer is right but it is not accepted. The organizer checks it by hand. If it is rejected, it counts as a wrong answer (-25%).</div>' +
+        '<input class="input input-mono" id="help-msg" maxlength="200" placeholder="Your answer" value="' + U.esc(helpDraft) + '">' +
+        '<div class="hint-confirm" style="color:var(--muted)">' +
+        '<button class="btn btn-sm btn-primary" data-action="help-send" data-busy>Submit for approval</button>' +
         '<button class="btn btn-sm btn-ghost" data-action="help-close">Cancel</button></div></div>';
     }
-    return '<div class="help-card"><div><div class="hint-name">Stuck?</div><div class="hint-cost">Flag this question so the organizer comes to you, or send a private message. Both cost no points.</div></div>' +
-      '<span class="help-btns"><button class="btn btn-sm btn-ghost" data-action="msg-about">Send a message</button><button class="btn btn-sm" data-action="help-ask">Ask for help</button></span></div>';
+    return '<div class="help-card"><div><div class="hint-name">Stuck?</div><div class="hint-cost">Sure your answer is right but it is not accepted? Submit it for manual approval. Have a question? Send the organizer a private message.</div></div>' +
+      '<span class="help-btns"><button class="btn btn-sm btn-ghost" data-action="msg-about">Send a message</button><button class="btn btn-sm" data-action="help-ask"' + (S.timer.status === "running" ? "" : " disabled") + '>Submit for approval</button></span></div>';
   }
 
   function renderBroadcast() {
@@ -576,7 +584,10 @@
     app.innerHTML = html;
     bindAnswer();
     var hm = document.getElementById("help-msg");
-    if (hm) hm.addEventListener("input", function () { helpDraft = hm.value; });
+    if (hm) {
+      hm.addEventListener("input", function () { helpDraft = hm.value; });
+      hm.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); var sb = document.querySelector('[data-action="help-send"]'); if (sb && !sb.disabled) sb.click(); } });
+    }
     if (keep) {
       var el = document.getElementById(keep.id);
       if (el && !el.disabled) { el.focus(); try { el.setSelectionRange(keep.a, keep.b); } catch (e) {} }
@@ -671,11 +682,12 @@
     if (a === "hint-ask") { hintAsk = { id: currentId, level: Number(el.dataset.level) }; render(); return; }
     if (a === "hint-cancel") { hintAsk = null; render(); return; }
     if (a === "hint") { var lv = Number(el.dataset.level); hintAsk = null; act("hint", { qid: currentId, level: lv }); return; }
-    if (a === "help-ask") { helpAsk = currentId; helpDraft = ""; render(); var hmi = document.getElementById("help-msg"); if (hmi) hmi.focus(); return; }
+    if (a === "help-ask") { helpAsk = currentId; helpDraft = drafts[currentId] || ""; render(); var hmi = document.getElementById("help-msg"); if (hmi) hmi.focus(); return; }
     if (a === "help-close") { helpAsk = null; render(); return; }
     if (a === "help-send") {
-      var msg = helpDraft;
-      act("help", { qid: currentId, message: msg }).then(function (r) { if (r) { helpAsk = null; helpDraft = ""; U.toast("Help request sent. The organizer will come to you."); render(); } });
+      var msg = (helpDraft || "").trim();
+      if (!msg) { U.toast("Type the answer you want to submit.", "bad"); return; }
+      act("help", { qid: currentId, message: msg }).then(function (r) { if (r) { helpAsk = null; helpDraft = ""; U.toast("Answer submitted for approval."); render(); } });
       return;
     }
     if (a === "help-cancel") { act("help_cancel", { qid: currentId }); return; }

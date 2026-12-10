@@ -160,7 +160,7 @@
     controls += '<button class="btn btn-sm btn-danger" data-action="reset-ask" data-player="' + p.id + '" data-busy>Reset</button>';
     return '<section class="card pcard' + (hc || p.waiting ? " needs-help" : "") + '">' +
       '<div class="pcard-head"><div class="pcard-name">' + U.esc(p.name) + (p.role === "test" ? ' <span class="tag tag-warn" style="margin-left:6px">Test</span>' : "") +
-      (hc ? ' <span class="tag tag-help">Needs help (' + hc + ")</span>" : "") +
+      (hc ? ' <span class="tag tag-help">Needs approval (' + hc + ")</span>" : "") +
       (p.waiting ? ' <span class="tag tag-help">New message</span>' : "") + "</div>" +
       '<span class="pill ' + p.timer.status + (p.timer.adminPaused ? " admin" : "") + '">' + statusText(p.timer) + "</span></div>" +
       '<div class="score-line"><span class="big">' + U.num(t.score) + '</span><span class="of">/ ' + U.num(t.max) + " points</span></div>" +
@@ -200,7 +200,7 @@
     } else {
       inner = '<span class="chip none">Open</span>';
     }
-    if (qs.help) inner += '<span class="chip help">Help</span>';
+    if (qs.help) inner += '<span class="chip help">Approval</span>';
     return '<button class="cell cell-btn' + (qs.help ? " has-help" : "") + '" data-action="cell" data-player="' + p.id + '" data-qid="' + q.id + '" title="Manage ' + U.esc(p.name) + ", " + q.id + '">' + inner + "</button>";
   }
 
@@ -218,16 +218,20 @@
     players.forEach(function (p) {
       data.questions.forEach(function (q) {
         var h = p.questions[q.id].help;
-        if (h) items.push({ p: p, q: q, h: h });
+        if (h) items.push({ p: p, q: q, h: h, s: p.questions[q.id] });
       });
     });
     items.sort(function (a, b) { return a.h.ts - b.h.ts; });
-    if (!items.length) return '<section class="card"><div class="empty">No open help requests.</div></section>';
+    if (!items.length) return '<section class="card"><div class="empty">No answers waiting for approval.</div></section>';
     return '<section class="card help-queue"><ul class="feed">' + items.map(function (it) {
       return '<li class="help-row"><span class="t">' + U.clock(it.h.ts) + '</span><span class="who">' + U.esc(it.p.name) + "</span>" +
-        '<span class="what"><strong>' + it.q.id + "</strong> " + U.esc(it.q.title) + (it.h.message ? '<span class="help-msg">“' + U.esc(it.h.message) + "”</span>" : "") +
-        '<span class="help-actions"><button class="btn btn-sm" data-action="cell" data-player="' + it.p.id + '" data-qid="' + it.q.id + '">Open</button>' +
-        '<button class="btn btn-sm btn-primary" data-action="help-done" data-player="' + it.p.id + '" data-qid="' + it.q.id + '" data-busy>Mark handled</button></span></span></li>';
+        '<span class="what"><strong>' + it.q.id + "</strong> " + U.esc(it.q.title) +
+        '<span class="approval-answer">Submitted answer: <code>' + U.esc(it.h.message) + "</code></span>" +
+        '<span class="muted small">Accepting gives ' + valueNow(it.q, it.s) + " of " + it.q.points + " points. Rejecting counts as a wrong answer (" + it.s.wrong + " of 3 so far).</span>" +
+        '<span class="help-actions"><button class="btn btn-sm btn-primary" data-action="accept" data-player="' + it.p.id + '" data-qid="' + it.q.id + '" data-busy>Accept</button>' +
+        '<button class="btn btn-sm btn-danger" data-action="reject" data-player="' + it.p.id + '" data-qid="' + it.q.id + '" data-busy>Reject</button>' +
+        '<button class="btn btn-sm btn-ghost" data-action="help-done" data-player="' + it.p.id + '" data-qid="' + it.q.id + '" data-busy>Dismiss</button>' +
+        '<button class="btn btn-sm btn-ghost" data-action="cell" data-player="' + it.p.id + '" data-qid="' + it.q.id + '">Details</button></span></span></li>';
     }).join("") + "</ul></section>";
   }
 
@@ -285,9 +289,10 @@
     if (ev.type === "wrong") return '<span class="ev-bad">Wrong answer on ' + U.esc(ev.qid) + "</span> <code>" + U.esc(ev.detail) + "</code>";
     if (ev.type === "accept") return '<span class="ev-org">Answer on ' + U.esc(ev.qid) + " accepted by organizer</span>";
     if (ev.type === "unlock") return '<span class="ev-org">' + U.esc(ev.qid) + " unlocked by organizer</span>";
-    if (ev.type === "help") return '<span class="ev-help">Asked for help on ' + U.esc(ev.qid) + "</span>" + (ev.detail ? " <em>“" + U.esc(ev.detail) + "”</em>" : "");
-    if (ev.type === "help_cancel") return "Cancelled the help request on " + U.esc(ev.qid);
-    if (ev.type === "help_done") return '<span class="ev-org">Help on ' + U.esc(ev.qid) + " marked as handled</span>";
+    if (ev.type === "help") return '<span class="ev-help">Submitted for approval on ' + U.esc(ev.qid) + ":</span> <code>" + U.esc(ev.detail) + "</code>";
+    if (ev.type === "help_cancel") return "Withdrew the approval request on " + U.esc(ev.qid);
+    if (ev.type === "help_done") return '<span class="ev-org">Approval request on ' + U.esc(ev.qid) + " dismissed</span>";
+    if (ev.type === "reject") return '<span class="ev-bad">Answer on ' + U.esc(ev.qid) + " rejected by organizer</span> <code>" + U.esc(ev.detail) + "</code>";
     if (ev.type === "broadcast") return ev.detail ? '<span class="ev-org">Message sent:</span> ' + U.esc(ev.detail) : '<span class="ev-org">Message removed</span>';
     if (ev.type === "msg") return '<span class="ev-help">Message' + (ev.qid ? " about " + U.esc(ev.qid) : "") + ":</span> " + U.esc(ev.detail);
     if (ev.type === "reply") return '<span class="ev-org">You replied:</span> ' + U.esc(ev.detail);
@@ -349,8 +354,9 @@
           '<button class="btn btn-sm" data-action="unlock" data-player="' + p.id + '" data-qid="' + q.id + '" data-busy' + (p.timer.finishedAt ? " disabled" : "") + ">Unlock</button></div>";
       }
       if (s.help) {
-        actions += '<div class="action-row"><div><strong>Help request</strong><div class="muted small">Asked at ' + U.clock(s.help.ts) + (s.help.message ? ": “" + U.esc(s.help.message) + "”" : "") + "</div></div>" +
-          '<button class="btn btn-sm" data-action="help-done" data-player="' + p.id + '" data-qid="' + q.id + '" data-busy>Mark handled</button></div>';
+        actions = '<div class="action-row approval"><div><strong>Answer waiting for approval</strong><div class="muted small">Submitted at ' + U.clock(s.help.ts) + ': <code class="inline-code">' + U.esc(s.help.message) + "</code></div></div>" +
+          '<span class="help-btns"><button class="btn btn-sm btn-danger" data-action="reject" data-player="' + p.id + '" data-qid="' + q.id + '" data-busy>Reject (counts as wrong)</button>' +
+          '<button class="btn btn-sm btn-ghost" data-action="help-done" data-player="' + p.id + '" data-qid="' + q.id + '" data-busy>Dismiss</button></span></div>' + actions;
       }
       if (!actions) actions = '<p class="muted small">Nothing to change here. This question is already solved.</p>';
       var recent = s.wrong ? data.feed.filter(function (ev) { return ev.player === p.id && ev.qid === q.id && ev.type === "wrong"; }).slice(0, Math.min(3, s.wrong)) : [];
@@ -378,11 +384,11 @@
       controlPanel() +
       '<div class="no-print"><div class="section-head"><h2>Messages</h2><span class="muted small">Private conversations. Each student only sees their own.</span></div>' +
       conversations(players) + "</div>" +
-      '<div class="no-print"><div class="section-head"><h2>Help requests</h2><span class="muted small">Oldest first</span></div>' +
+      '<div class="no-print"><div class="section-head"><h2>Answers waiting for approval</h2><span class="muted small">Oldest first</span></div>' +
       helpQueue(players) + "</div>" +
       '<div class="section-head"><h2>Players</h2><span class="head-actions no-print"><button class="btn btn-sm" data-action="csv">Export CSV</button><button class="btn btn-sm" data-action="print">Download PDF</button></span></div>' +
       '<div class="player-grid">' + players.map(playerCard).join("") + "</div>" +
-      '<div class="section-head"><h2>Question breakdown</h2><span class="muted small no-print">Click a cell to accept an answer, unlock a question or handle a help request</span></div>' +
+      '<div class="section-head"><h2>Question breakdown</h2><span class="muted small no-print">Click a cell to accept an answer, unlock a question or handle an approval request</span></div>' +
       matrix(players) +
       '<div class="two-col no-print">' +
       '<div><div class="section-head"><h2>Live activity</h2><span class="head-actions"><span class="muted small">' + (data.feedClearedAt ? "Cleared at " + U.clock(data.feedClearedAt) : "Newest first") + '</span><button class="btn btn-sm btn-danger" data-action="clear-feed-ask" data-busy>Clear log</button></span></div>' + feed() + "</div>" +
@@ -456,7 +462,8 @@
     if (a === "resume") { act("admin.resume", { player: player }, "Timer resumed."); return; }
     if (a === "accept") { act("admin.accept", { player: player, qid: qid }, qid + " accepted.").then(function (ok) { if (ok) { modal = null; renderModal(); } }); return; }
     if (a === "unlock") { act("admin.unlock", { player: player, qid: qid }, qid + " unlocked.").then(function (ok) { if (ok) { modal = null; renderModal(); } }); return; }
-    if (a === "help-done") { act("admin.help_done", { player: player, qid: qid }, "Help request marked as handled.").then(function (ok) { if (ok && modal) { modal = null; renderModal(); } }); return; }
+    if (a === "help-done") { act("admin.help_done", { player: player, qid: qid }, "Request dismissed without a penalty.").then(function (ok) { if (ok && modal) { modal = null; renderModal(); } }); return; }
+    if (a === "reject") { act("admin.reject", { player: player, qid: qid }, "Answer rejected. It counts as a wrong answer.").then(function (ok) { if (ok && modal) { modal = null; renderModal(); } }); return; }
     if (a === "broadcast") { sendBroadcast(); return; }
     if (a === "reply") { sendReply(player); return; }
     if (a === "broadcast-clear") { act("admin.broadcast", { text: "" }, "Message removed."); return; }
