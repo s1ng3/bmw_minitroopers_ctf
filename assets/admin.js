@@ -22,6 +22,7 @@
   var busy = false;
   var modal = null;
   var broadcastDraft = "";
+  var replyDrafts = {};
   var tierNames = { easy: "Easy", medium: "Medium", hard: "Medium-hard" };
 
   function showLogin(message) {
@@ -157,9 +158,10 @@
       controls += '<button class="btn btn-sm btn-primary" data-action="resume" data-player="' + p.id + '" data-busy>Resume timer</button>';
     }
     controls += '<button class="btn btn-sm btn-danger" data-action="reset-ask" data-player="' + p.id + '" data-busy>Reset</button>';
-    return '<section class="card pcard' + (hc ? " needs-help" : "") + '">' +
+    return '<section class="card pcard' + (hc || p.waiting ? " needs-help" : "") + '">' +
       '<div class="pcard-head"><div class="pcard-name">' + U.esc(p.name) + (p.role === "test" ? ' <span class="tag tag-warn" style="margin-left:6px">Test</span>' : "") +
-      (hc ? ' <span class="tag tag-help">Needs help (' + hc + ")</span>" : "") + "</div>" +
+      (hc ? ' <span class="tag tag-help">Needs help (' + hc + ")</span>" : "") +
+      (p.waiting ? ' <span class="tag tag-help">New message</span>' : "") + "</div>" +
       '<span class="pill ' + p.timer.status + (p.timer.adminPaused ? " admin" : "") + '">' + statusText(p.timer) + "</span></div>" +
       '<div class="score-line"><span class="big">' + U.num(t.score) + '</span><span class="of">/ ' + U.num(t.max) + " points</span></div>" +
       '<div class="bar"><span class="fill-ok" style="width:' + pct + '%"></span></div>' +
@@ -229,6 +231,29 @@
     }).join("") + "</ul></section>";
   }
 
+  function conversations(players) {
+    var list = players.slice().sort(function (a, b) {
+      if (a.waiting !== b.waiting) return a.waiting ? -1 : 1;
+      var la = a.messages.length ? a.messages[a.messages.length - 1].ts : 0;
+      var lb = b.messages.length ? b.messages[b.messages.length - 1].ts : 0;
+      return lb - la;
+    });
+    return '<div class="convo-grid">' + list.map(function (p) {
+      var thread = p.messages.length ? p.messages.slice(-30).map(function (m) {
+        return '<div class="bubble ' + (m.from === "organizer" ? "me" : "them") + '">' +
+          '<div class="bubble-meta">' + (m.from === "organizer" ? "You" : U.esc(p.name)) + " &middot; " + U.clock(m.ts) + (m.qid ? " &middot; " + m.qid : "") + "</div>" +
+          '<div class="bubble-text">' + U.esc(m.text) + "</div></div>";
+      }).join("") : '<div class="empty small">No messages yet.</div>';
+      return '<section class="card convo' + (p.waiting ? " waiting" : "") + '">' +
+        '<div class="convo-head"><strong>' + U.esc(p.name) + "</strong>" + (p.role === "test" ? ' <span class="tag tag-warn">Test</span>' : "") +
+        (p.waiting ? '<span class="tag tag-help">Waiting for your reply</span>' : "") + "</div>" +
+        '<div class="thread" data-thread="' + p.id + '">' + thread + "</div>" +
+        '<div class="reply-row"><input class="input" data-reply="' + p.id + '" maxlength="500" placeholder="Reply to ' + U.esc(p.name) + ' privately" value="' + U.esc(replyDrafts[p.id] || "") + '">' +
+        '<button class="btn btn-primary btn-sm" data-action="reply" data-player="' + p.id + '" data-busy>Send</button></div>' +
+        "</section>";
+    }).join("") + "</div>";
+  }
+
   function controlPanel() {
     var b = data.broadcast;
     var released = data.reviewReleased;
@@ -264,6 +289,8 @@
     if (ev.type === "help_cancel") return "Cancelled the help request on " + U.esc(ev.qid);
     if (ev.type === "help_done") return '<span class="ev-org">Help on ' + U.esc(ev.qid) + " marked as handled</span>";
     if (ev.type === "broadcast") return ev.detail ? '<span class="ev-org">Message sent:</span> ' + U.esc(ev.detail) : '<span class="ev-org">Message removed</span>';
+    if (ev.type === "msg") return '<span class="ev-help">Message' + (ev.qid ? " about " + U.esc(ev.qid) : "") + ":</span> " + U.esc(ev.detail);
+    if (ev.type === "reply") return '<span class="ev-org">You replied:</span> ' + U.esc(ev.detail);
     if (ev.type === "review") return '<span class="ev-org">Review ' + (ev.detail === "on" ? "released" : "hidden") + "</span>";
     return U.esc(ev.type);
   }
@@ -336,10 +363,14 @@
     var bc = document.getElementById("bc-input");
     var bcFocus = bc && document.activeElement === bc;
     if (bc) broadcastDraft = bc.value;
+    var ae = document.activeElement;
+    var replyFocus = ae && ae.dataset && ae.dataset.reply ? ae.dataset.reply : null;
     var players = visiblePlayers();
     content.innerHTML =
       '<div class="print-only print-title"><h1>BMW MiniTrooper CTF results</h1><p>Exported ' + new Date().toLocaleString() + "</p></div>" +
       controlPanel() +
+      '<div class="no-print"><div class="section-head"><h2>Messages</h2><span class="muted small">Private conversations. Each student only sees their own.</span></div>' +
+      conversations(players) + "</div>" +
       '<div class="no-print"><div class="section-head"><h2>Help requests</h2><span class="muted small">Oldest first</span></div>' +
       helpQueue(players) + "</div>" +
       '<div class="section-head"><h2>Players</h2><span class="head-actions no-print"><button class="btn btn-sm" data-action="csv">Export CSV</button><button class="btn btn-sm" data-action="print">Download PDF</button></span></div>' +
@@ -356,10 +387,22 @@
       bc2.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); sendBroadcast(); } });
       if (bcFocus) { bc2.focus(); bc2.setSelectionRange(bc2.value.length, bc2.value.length); }
     }
+    document.querySelectorAll("[data-reply]").forEach(function (inp) {
+      inp.addEventListener("input", function () { replyDrafts[inp.dataset.reply] = inp.value; });
+      inp.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); sendReply(inp.dataset.reply); } });
+      if (replyFocus === inp.dataset.reply) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    });
+    document.querySelectorAll("[data-thread]").forEach(function (t) { t.scrollTop = t.scrollHeight; });
     renderModal();
     setBusy();
     liveEl.classList.remove("stale");
     liveEl.querySelector(".live-text").textContent = "Live, updated " + U.clock(lastOk);
+  }
+
+  function sendReply(pid) {
+    var text = (replyDrafts[pid] || "").trim();
+    if (!text) { U.toast("Type a reply first.", "bad"); return; }
+    act("admin.reply", { player: pid, text: text }, "Reply sent.").then(function (ok) { if (ok) { replyDrafts[pid] = ""; render(); } });
   }
 
   function sendBroadcast() {
@@ -408,6 +451,7 @@
     if (a === "unlock") { act("admin.unlock", { player: player, qid: qid }, qid + " unlocked.").then(function (ok) { if (ok) { modal = null; renderModal(); } }); return; }
     if (a === "help-done") { act("admin.help_done", { player: player, qid: qid }, "Help request marked as handled.").then(function (ok) { if (ok && modal) { modal = null; renderModal(); } }); return; }
     if (a === "broadcast") { sendBroadcast(); return; }
+    if (a === "reply") { sendReply(player); return; }
     if (a === "broadcast-clear") { act("admin.broadcast", { text: "" }, "Message removed."); return; }
     if (a === "review-on") { act("admin.review", { on: true }, "Review released to finished students."); return; }
     if (a === "review-off") { act("admin.review", { on: false }, "Review hidden until both students finish."); return; }

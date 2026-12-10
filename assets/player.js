@@ -21,6 +21,14 @@
   var lockTimer = null;
   var helpAsk = null;
   var helpDraft = "";
+  var msgOpen = false;
+  var msgDraft = "";
+  var msgQid = "";
+  var seenKey = "minitrooper_seen_" + (token || "");
+  var seenTs = 0;
+  try { seenTs = Number(localStorage.getItem(seenKey) || 0); } catch (e) { seenTs = 0; }
+  var drawer = document.createElement("div");
+  document.body.appendChild(drawer);
 
   var byId = {};
   C.questions.forEach(function (q) { byId[q.id] = q; });
@@ -56,6 +64,8 @@
     if (!prev.timer.adminPaused && next.timer.adminPaused) U.toast("The organizer paused your timer.");
     if (prev.timer.adminPaused && next.timer.status === "running") U.toast("The organizer resumed your timer.");
     if (!prev.review && next.review) U.toast("The review is now available in Results.");
+    var pm = (prev.messages || []).length, nm = (next.messages || []).length;
+    if (nm > pm && next.messages[nm - 1].from === "organizer" && !msgOpen) U.toast("New reply from the organizer. Open Messages to read it.");
   }
 
   function setState(next) {
@@ -126,13 +136,82 @@
       timerButtons = '<span class="tag tag-ice">Finished</span>';
     }
     var done = S.totals.solved + S.totals.locked;
+    var unread = msgOpen ? 0 : unreadCount();
     topRight.innerHTML =
+      '<button class="btn btn-sm btn-round msg-btn" data-action="msg-open">Ask the organizer' + (unread ? '<span class="msg-badge">' + unread + "</span>" : "") + "</button>" +
       '<div class="player-chip">Player <strong>' + U.esc(S.player.name) + "</strong></div>" +
       '<div class="stat-inline"><span class="label">Score</span><span class="value">' + U.num(S.totals.score) + " <small>/ " + U.num(S.totals.max) + "</small></span></div>" +
       '<div class="stat-inline"><span class="label">Progress</span><span class="value">' + done + " <small>/ " + C.questions.length + "</small></span></div>" +
       '<div class="timer" data-status="' + t.status + '" title="The timer only measures how long you take. There is no time limit.">' +
       '<span class="timer-dot"></span><span class="timer-value" id="timer-value">' + U.duration(elapsedNow()) + "</span>" +
       timerButtons + "</div>";
+  }
+
+  function unreadCount() {
+    return (S && S.messages ? S.messages : []).filter(function (m) { return m.from === "organizer" && m.ts > seenTs; }).length;
+  }
+
+  function markSeen() {
+    var last = 0;
+    (S.messages || []).forEach(function (m) { if (m.from === "organizer" && m.ts > last) last = m.ts; });
+    if (last > seenTs) {
+      seenTs = last;
+      try { localStorage.setItem(seenKey, String(last)); } catch (e) {}
+    }
+  }
+
+  function renderDrawer() {
+    if (!msgOpen || !S) { drawer.innerHTML = ""; return; }
+    var active = document.activeElement;
+    var hadFocus = active && active.id === "msg-text";
+    var a = hadFocus ? active.selectionStart : 0, b = hadFocus ? active.selectionEnd : 0;
+    var msgs = S.messages || [];
+    var thread = msgs.length ? msgs.map(function (m) {
+      return '<div class="bubble ' + (m.from === "player" ? "me" : "them") + '">' +
+        '<div class="bubble-meta">' + (m.from === "player" ? "You" : "Organizer") + " &middot; " + U.clock(m.ts) + (m.qid ? " &middot; " + m.qid : "") + "</div>" +
+        '<div class="bubble-text">' + U.esc(m.text) + "</div></div>";
+    }).join("") : '<div class="empty">No messages yet. Ask anything: about a question, the lab, Wiz, or the rules.</div>';
+    var options = '<option value="">General question</option>' + C.questions.map(function (q) {
+      return '<option value="' + q.id + '"' + (msgQid === q.id ? " selected" : "") + ">" + q.id + " " + U.esc(q.title) + "</option>";
+    }).join("");
+    drawer.innerHTML = '<div class="drawer-backdrop" data-action="msg-close"></div>' +
+      '<aside class="drawer card" role="dialog" aria-label="Messages with the organizer">' +
+      '<div class="drawer-head"><div><div class="eyebrow">Private</div><h2>Messages with the organizer</h2></div>' +
+      '<button class="btn btn-sm btn-ghost" data-action="msg-close">Close</button></div>' +
+      '<p class="muted small drawer-note">Only you and the organizer can see this conversation. Asking costs no points.</p>' +
+      '<div class="thread" id="thread">' + thread + "</div>" +
+      '<div class="composer"><label class="muted small" for="msg-qid">About</label>' +
+      '<select class="input" id="msg-qid">' + options + "</select>" +
+      '<textarea class="input" id="msg-text" rows="3" maxlength="500" placeholder="Type your question...">' + U.esc(msgDraft) + "</textarea>" +
+      '<div class="composer-row"><span class="muted small">Enter to send, Shift+Enter for a new line</span><button class="btn btn-primary btn-sm" data-action="msg-send" data-busy>Send</button></div></div>' +
+      "</aside>";
+    var th = document.getElementById("thread");
+    if (th) th.scrollTop = th.scrollHeight;
+    var ta = document.getElementById("msg-text");
+    var sel = document.getElementById("msg-qid");
+    ta.addEventListener("input", function () { msgDraft = ta.value; });
+    ta.addEventListener("keydown", function (e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
+    sel.addEventListener("change", function () { msgQid = sel.value; });
+    if (hadFocus) { ta.focus(); try { ta.setSelectionRange(a, b); } catch (e) {} }
+    markSeen();
+    renderBusy();
+  }
+
+  function openMessages(qid) {
+    msgOpen = true;
+    if (qid !== undefined) msgQid = qid;
+    renderTop();
+    renderDrawer();
+    var ta = document.getElementById("msg-text");
+    if (ta) ta.focus();
+    poll();
+  }
+
+  async function sendMessage() {
+    var text = (msgDraft || "").trim();
+    if (!text) { U.toast("Type a message first.", "bad"); return; }
+    var res = await act("message", { text: text, qid: msgQid });
+    if (res) { msgDraft = ""; renderDrawer(); }
   }
 
   function paragraphs(list) {
@@ -311,8 +390,8 @@
         '<button class="btn btn-sm btn-primary" data-action="help-send" data-busy>Send request</button>' +
         '<button class="btn btn-sm btn-ghost" data-action="help-close">Cancel</button></div></div>';
     }
-    return '<div class="help-card"><div><div class="hint-name">Stuck?</div><div class="hint-cost">Ask the organizer for help. It costs no points.</div></div>' +
-      '<button class="btn btn-sm" data-action="help-ask">Ask for help</button></div>';
+    return '<div class="help-card"><div><div class="hint-name">Stuck?</div><div class="hint-cost">Flag this question so the organizer comes to you, or send a private message. Both cost no points.</div></div>' +
+      '<span class="help-btns"><button class="btn btn-sm btn-ghost" data-action="msg-about">Send a message</button><button class="btn btn-sm" data-action="help-ask">Ask for help</button></span></div>';
   }
 
   function renderBroadcast() {
@@ -486,6 +565,7 @@
       var el = document.getElementById(keep.id);
       if (el && !el.disabled) { el.focus(); try { el.setSelectionRange(keep.a, keep.b); } catch (e) {} }
     }
+    renderDrawer();
     renderBusy();
   }
 
@@ -584,6 +664,7 @@
     }
     if (a === "help-cancel") { act("help_cancel", { qid: currentId }); return; }
     if (a === "print") { window.print(); return; }
+    if (a === "msg-about") { openMessages(currentId); return; }
     if (a === "copy") {
       var v = el.dataset.value || "";
       if (navigator.clipboard) navigator.clipboard.writeText(v).then(function () { U.toast("Copied to clipboard."); }, function () { U.toast("Copy failed. Select the text and copy it manually.", "bad"); });
@@ -599,6 +680,19 @@
     if (a === "pause") act("pause");
     if (a === "resume") act("resume").then(function (r) { if (r) { view = "questions"; render(); } });
     if (a === "finish-ask") { modal = "finish"; render(); }
+    if (a === "msg-open") openMessages(view === "questions" && S.timer.status !== "not_started" ? currentId : "");
+  });
+
+  drawer.addEventListener("click", function (e) {
+    var el = e.target.closest("[data-action]");
+    if (!el || el.disabled) return;
+    var a = el.dataset.action;
+    if (a === "msg-close") { msgOpen = false; renderDrawer(); renderTop(); }
+    if (a === "msg-send") sendMessage();
+  });
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && msgOpen) { msgOpen = false; renderDrawer(); renderTop(); }
   });
 
   setInterval(function () {
@@ -612,12 +706,14 @@
       if (!res || !res.ok || busy) return;
       var changed = JSON.stringify(res.questions) !== JSON.stringify(S.questions) ||
         JSON.stringify(res.broadcast) !== JSON.stringify(S.broadcast) ||
-        res.timer.status !== S.timer.status || res.timer.adminPaused !== S.timer.adminPaused || res.review !== S.review;
+        res.timer.status !== S.timer.status || res.timer.adminPaused !== S.timer.adminPaused || res.review !== S.review ||
+        (res.messages || []).length !== (S.messages || []).length;
       if (changed) setState(res); else { S = res; receivedAt = Date.now(); }
     });
   }
 
   setInterval(poll, 15000);
+  setInterval(function () { if (msgOpen) poll(); }, 5000);
   document.addEventListener("visibilitychange", function () { if (!document.hidden) poll(); });
 
   window.addEventListener("focus", poll);
