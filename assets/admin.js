@@ -297,7 +297,7 @@
 
   function feed() {
     var items = data.feed.filter(function (ev) { return ev.role !== "test" || includeTest.checked; }).slice(0, 50);
-    if (!items.length) return '<section class="card"><div class="empty">No activity yet. Events show up here as soon as the students start.</div></section>';
+    if (!items.length) return '<section class="card"><div class="empty">' + (data.feedClearedAt ? "The log is empty. New activity shows up here as it happens." : "No activity yet. Events show up here as soon as the students start.") + "</div></section>";
     return '<section class="card"><ul class="feed">' + items.map(function (ev) {
       return '<li><span class="t">' + U.clock(ev.ts) + '</span><span class="who">' + U.esc(ev.name) + '</span><span class="what">' + describe(ev) + "</span></li>";
     }).join("") + "</ul></section>";
@@ -320,9 +320,16 @@
 
   function renderModal() {
     if (!modal) { modalRoot.innerHTML = ""; return; }
+    var html = "";
+    if (modal.type === "clearfeed") {
+      modalRoot.innerHTML = '<div class="overlay"><div class="card modal"><h2>Clear the live activity log?</h2>' +
+        "<p>This hides all current entries from the Live activity list. Scores, timers, messages and help requests are not affected, and every event stays saved in your Google Sheet.</p>" +
+        '<div class="modal-actions"><button class="btn btn-ghost" data-action="modal-close">Cancel</button><button class="btn btn-danger" data-action="clear-feed" data-busy>Clear log</button></div></div></div>';
+      setBusy();
+      return;
+    }
     var p = pById(modal.player);
     if (!p) { modal = null; modalRoot.innerHTML = ""; return; }
-    var html = "";
     if (modal.type === "reset") {
       html = '<div class="overlay"><div class="card modal"><h2>Reset ' + U.esc(p.name) + "?</h2>" +
         "<p>This clears all of " + U.esc(p.name) + "'s answers, hints, help requests and timer. Their link keeps working and they start from the beginning. The old activity stays in the Sheet for your records.</p>" +
@@ -378,7 +385,7 @@
       '<div class="section-head"><h2>Question breakdown</h2><span class="muted small no-print">Click a cell to accept an answer, unlock a question or handle a help request</span></div>' +
       matrix(players) +
       '<div class="two-col no-print">' +
-      '<div><div class="section-head"><h2>Live activity</h2><span class="muted small">Newest first</span></div>' + feed() + "</div>" +
+      '<div><div class="section-head"><h2>Live activity</h2><span class="head-actions"><span class="muted small">' + (data.feedClearedAt ? "Cleared at " + U.clock(data.feedClearedAt) : "Newest first") + '</span><button class="btn btn-sm btn-danger" data-action="clear-feed-ask" data-busy>Clear log</button></span></div>' + feed() + "</div>" +
       '<div><div class="section-head"><h2>Toughest questions</h2><span class="muted small">Most wrong answers and hints</span></div>' + questionStats(players) + "</div>" +
       "</div>";
     var bc2 = document.getElementById("bc-input");
@@ -456,6 +463,8 @@
     if (a === "review-on") { act("admin.review", { on: true }, "Review released to finished students."); return; }
     if (a === "review-off") { act("admin.review", { on: false }, "Review hidden until both students finish."); return; }
     if (a === "csv") { exportCsv(); return; }
+    if (a === "clear-feed-ask") { modal = { type: "clearfeed" }; renderModal(); return; }
+    if (a === "clear-feed") { modal = null; renderModal(); act("admin.clear_feed", {}, "Activity log cleared."); return; }
     if (a === "print") { window.print(); return; }
   }
 
