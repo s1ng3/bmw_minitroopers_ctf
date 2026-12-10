@@ -19,6 +19,8 @@
   var hintAsk = null;
   var modal = null;
   var lockTimer = null;
+  var helpAsk = null;
+  var helpDraft = "";
 
   var byId = {};
   C.questions.forEach(function (q) { byId[q.id] = q; });
@@ -40,10 +42,29 @@
   function hintCost(q) { return Math.round(q.points * 0.15); }
   function wrongCost(q) { return Math.round(q.points * 0.25); }
 
+  function notifyChanges(prev, next) {
+    if (!prev) return;
+    var pb = prev.broadcast ? prev.broadcast.ts : 0;
+    var nb = next.broadcast ? next.broadcast.ts : 0;
+    if (nb && nb !== pb) U.toast("New message from the organizer.");
+    C.questions.forEach(function (q) {
+      var a = prev.questions[q.id], b = next.questions[q.id];
+      if (a.status !== "solved" && b.status === "solved" && b.accepted) U.toast("The organizer accepted " + q.id + ". +" + b.earned + " points.");
+      if (a.status === "locked" && b.status === "open") U.toast("The organizer unlocked " + q.id + ". You have one more attempt.");
+      if (a.help && !b.help && b.status === "open") U.toast("The organizer marked your help request on " + q.id + " as handled.");
+    });
+    if (!prev.timer.adminPaused && next.timer.adminPaused) U.toast("The organizer paused your timer.");
+    if (prev.timer.adminPaused && next.timer.status === "running") U.toast("The organizer resumed your timer.");
+    if (!prev.review && next.review) U.toast("The review is now available in Results.");
+  }
+
   function setState(next) {
+    var prev = S;
+    notifyChanges(prev, next);
     S = next;
     receivedAt = Date.now();
     if (S.timer.status === "not_started") view = "briefing";
+    if (S.timer.status === "finished" && (!prev || prev.timer.status !== "finished")) view = "results";
     render();
   }
 
@@ -97,6 +118,8 @@
     } else if (t.status === "running") {
       timerButtons = '<button class="btn btn-sm btn-round" data-action="pause" data-busy>Pause</button>' +
         '<button class="btn btn-sm btn-round btn-ghost" data-action="finish-ask" data-busy>Finish</button>';
+    } else if (t.status === "paused" && t.adminPaused) {
+      timerButtons = '<span class="tag tag-warn">Paused by organizer</span>';
     } else if (t.status === "paused") {
       timerButtons = '<button class="btn btn-primary btn-sm btn-round" data-action="resume" data-busy>Resume</button>';
     } else {
@@ -225,7 +248,7 @@
       html += '<div class="nav-group"><div class="nav-group-title"><span>' + U.esc(tier.label) + " &middot; " + tier.points + " pts</span><span>" + solved + "/" + items.length + "</span></div>";
       items.forEach(function (q) {
         var qs = S.questions[q.id];
-        var cls = "nav-item" + (qs.status === "solved" ? " is-solved" : qs.status === "locked" ? " is-locked" : "");
+        var cls = "nav-item" + (qs.status === "solved" ? " is-solved" : qs.status === "locked" ? " is-locked" : "") + (qs.help ? " has-help" : "");
         var pts = qs.status === "solved" ? "+" + qs.earned : qs.status === "locked" ? "0" : qs.value;
         html += '<button class="' + cls + '" data-action="go" data-id="' + q.id + '"' + (q.id === currentId ? ' aria-current="true"' : "") + ">" +
           '<span class="status-icon">' + statusIcon(qs) + "</span>" +
@@ -274,6 +297,70 @@
     return html + "</div>";
   }
 
+  function renderHelp(q, qs) {
+    if (qs.status !== "open" || S.timer.status === "finished") return "";
+    if (qs.help) {
+      return '<div class="help-card sent"><div><div class="hint-name">Help requested at ' + U.clock(qs.help.ts) + "</div>" +
+        '<div class="hint-cost">The organizer can see it and will come to you. This costs no points.' + (qs.help.message ? " Your note: \u201c" + U.esc(qs.help.message) + "\u201d" : "") + "</div></div>" +
+        '<button class="btn btn-sm btn-ghost" data-action="help-cancel" data-busy>Cancel request</button></div>';
+    }
+    if (helpAsk === q.id) {
+      return '<div class="help-card"><div class="hint-name">Ask the organizer for help</div>' +
+        '<input class="input" id="help-msg" maxlength="200" placeholder="What are you stuck on? (optional)" value="' + U.esc(helpDraft) + '">' +
+        '<div class="hint-confirm" style="color:var(--muted)">Asking for help costs no points.' +
+        '<button class="btn btn-sm btn-primary" data-action="help-send" data-busy>Send request</button>' +
+        '<button class="btn btn-sm btn-ghost" data-action="help-close">Cancel</button></div></div>';
+    }
+    return '<div class="help-card"><div><div class="hint-name">Stuck?</div><div class="hint-cost">Ask the organizer for help. It costs no points.</div></div>' +
+      '<button class="btn btn-sm" data-action="help-ask">Ask for help</button></div>';
+  }
+
+  function renderBroadcast() {
+    if (!S.broadcast) return "";
+    return '<div class="broadcast"><div class="broadcast-k">Message from the organizer &middot; ' + U.clock(S.broadcast.ts) + '</div><div class="broadcast-t">' + U.esc(S.broadcast.text) + "</div></div>";
+  }
+
+  function statusText(qs) {
+    if (qs.status === "solved") return qs.accepted ? "Accepted" : "Solved";
+    if (qs.status === "locked") return "Locked";
+    return "Not solved";
+  }
+
+  function renderResults() {
+    var t = S.totals;
+    var rows = C.questions.map(function (q) {
+      var qs = S.questions[q.id];
+      var cls = qs.status === "solved" ? "ok" : qs.status === "locked" ? "bad" : "none";
+      return "<tr><td class=\"qcell\"><span class=\"id\">" + q.id + "</span>" + U.esc(q.title) + "</td>" +
+        '<td><span class="chip-s ' + cls + '">' + statusText(qs) + "</span></td>" +
+        "<td>" + qs.earned + " / " + q.points + "</td><td>" + qs.hints + "</td><td>" + qs.wrong + "</td>" +
+        "<td>" + (qs.solvedAfterMs != null ? U.shortDuration(qs.solvedAfterMs) : "-") + "</td></tr>";
+    }).join("");
+    var review = "";
+    if (S.review) {
+      review = '<div class="section-head"><h2>Review</h2><span class="muted small">What each flag was and why it matters</span></div><div class="review-list">' +
+        C.questions.map(function (q) {
+          var qs = S.questions[q.id];
+          return '<div class="card review-item"><div class="review-head"><span class="tag tag-ice">' + q.id + "</span><strong>" + U.esc(q.title) + '</strong><span class="chip-s ' + (qs.status === "solved" ? "ok" : qs.status === "locked" ? "bad" : "none") + '">' + statusText(qs) + "</span></div>" +
+            '<p class="muted small" style="margin:8px 0 6px">' + U.esc(q.question) + "</p><p>" + U.esc(qs.explanation) + "</p></div>";
+        }).join("") + "</div>";
+    } else {
+      review = '<div class="card card-pad no-print" style="margin-top:18px"><strong>Review coming soon</strong><p class="muted" style="margin-top:6px">Explanations for every question appear here once both students have finished, or when the organizer releases them.</p></div>';
+    }
+    return '<section class="card card-pad results-head">' +
+      '<div class="results-top"><div><div class="eyebrow">Results</div><h2 style="margin-top:6px">' + U.esc(S.player.name) + ", well done</h2>" +
+      '<p class="muted small" style="margin-top:4px">' + U.esc(C.title) + " &middot; " + U.esc(C.subtitle) + (S.timer.finishedAt ? " &middot; finished " + new Date(S.timer.finishedAt).toLocaleString() : "") + "</p></div>" +
+      '<button class="btn no-print" data-action="print">Download PDF</button></div>' +
+      '<div class="summary">' +
+      '<div class="mini-stat"><div class="num">' + U.num(t.score) + '</div><div class="cap">points of ' + U.num(t.max) + "</div></div>" +
+      '<div class="mini-stat"><div class="num">' + U.duration(S.timer.elapsedMs) + '</div><div class="cap">total time</div></div>' +
+      '<div class="mini-stat"><div class="num">' + t.solved + " / " + C.questions.length + '</div><div class="cap">solved</div></div>' +
+      '<div class="mini-stat"><div class="num">' + t.hintsUsed + " &middot; " + t.wrong + '</div><div class="cap">hints &middot; wrong answers</div></div>' +
+      "</div></section>" +
+      '<section class="card table-wrap" style="margin-top:18px"><table class="matrix"><thead><tr><th>Question</th><th>Result</th><th>Points</th><th>Hints</th><th>Wrong</th><th>Solved after</th></tr></thead><tbody>' + rows + "</tbody></table></section>" +
+      review;
+  }
+
   function renderQuestion() {
     var q = byId[currentId];
     var qs = S.questions[q.id];
@@ -294,7 +381,7 @@
       '<div class="qbody">' + paragraphs(q.body) + "</div>";
 
     if (qs.status === "solved") {
-      html += '<div class="result-box ok"><span class="status-icon">' + U.icons.solved + '</span><div><div class="big">Solved. You earned ' + qs.earned + " points.</div>" +
+      html += '<div class="result-box ok"><span class="status-icon">' + U.icons.solved + '</span><div><div class="big">' + (qs.accepted ? "Accepted by the organizer." : "Solved.") + " You earned " + qs.earned + " points.</div>" +
         '<div class="sub">' + U.esc(q.question) + (qs.answer ? " Your answer: <code>" + U.esc(qs.answer) + "</code>" : "") + "</div></div></div>";
     } else if (qs.status === "locked") {
       html += '<div class="result-box bad"><span class="status-icon">' + U.icons.locked + '</span><div><div class="big">Locked after 3 wrong answers.</div>' +
@@ -317,7 +404,11 @@
       html += '<div class="feedback' + (fb ? " show " + fb.kind : "") + '" id="feedback">' + (fb ? U.esc(fb.text) : "") + "</div></div>";
     }
 
+    if (qs.explanation) {
+      html += '<div class="explain"><div class="explain-t">What you found and why it matters</div><p>' + U.esc(qs.explanation) + "</p></div>";
+    }
     html += renderHints(q, qs);
+    html += renderHelp(q, qs);
     html += '<div class="qnav">' +
       '<button class="btn btn-ghost" data-action="go" data-id="' + (idx > 0 ? C.questions[idx - 1].id : "") + '"' + (idx > 0 ? "" : " disabled") + ">Previous</button>" +
       '<button class="btn" data-action="go" data-id="' + (idx < C.questions.length - 1 ? C.questions[idx + 1].id : "") + '"' + (idx < C.questions.length - 1 ? "" : " disabled") + ">Next question</button>" +
@@ -325,21 +416,10 @@
     return html;
   }
 
-  function renderFinished() {
-    var t = S.totals;
-    return '<section class="card card-pad" style="margin-bottom:20px">' +
-      '<div class="eyebrow">Well done</div><h2 style="margin-top:6px">You finished the CTF</h2>' +
-      '<div class="summary">' +
-      '<div class="mini-stat"><div class="num">' + U.num(t.score) + '</div><div class="cap">final score of ' + U.num(t.max) + "</div></div>" +
-      '<div class="mini-stat"><div class="num">' + U.duration(S.timer.elapsedMs) + '</div><div class="cap">total time</div></div>' +
-      '<div class="mini-stat"><div class="num">' + t.solved + '</div><div class="cap">questions solved</div></div>' +
-      '<div class="mini-stat"><div class="num">' + t.hintsUsed + '</div><div class="cap">hints used</div></div>' +
-      "</div><p class=\"muted\" style=\"margin-top:10px\">Your results are saved. You can still look through the questions below.</p></section>";
-  }
-
   function renderTabs() {
-    return '<div class="tabs" role="tablist">' +
+    return '<div class="tabs no-print" role="tablist">' +
       '<button class="tab" role="tab" data-action="tab" data-tab="questions" aria-selected="' + (view === "questions") + '">Questions</button>' +
+      (S.timer.status === "finished" ? '<button class="tab" role="tab" data-action="tab" data-tab="results" aria-selected="' + (view === "results") + '">Results</button>' : "") +
       '<button class="tab" role="tab" data-action="tab" data-tab="briefing" aria-selected="' + (view === "briefing") + '">Briefing</button>' +
       "</div>";
   }
@@ -367,6 +447,13 @@
 
   function renderPaused() {
     if (S.timer.status !== "paused" || view !== "questions") return "";
+    if (S.timer.adminPaused) {
+      return '<div class="overlay"><div class="card modal" style="text-align:center"><div class="eyebrow">Timer paused</div>' +
+        '<h2 style="margin:8px 0 10px">The organizer paused your timer</h2>' +
+        "<p>Your progress is saved. The questions come back as soon as the organizer resumes your timer.</p>" +
+        renderBroadcast() +
+        '<div class="modal-actions" style="justify-content:center"><button class="btn btn-ghost" data-action="tab" data-tab="briefing">Read the briefing</button></div></div></div>';
+    }
     return '<div class="overlay"><div class="card modal" style="text-align:center"><div class="eyebrow">Timer paused</div>' +
       '<h2 style="margin:8px 0 10px">Take a break</h2>' +
       "<p>The questions are hidden while the timer is paused. Your progress is saved, so you can even close this window and come back later with the same link.</p>" +
@@ -374,22 +461,31 @@
   }
 
   function render() {
+    var active = document.activeElement;
+    var keep = active && active.id && (active.id === "answer" || active.id === "help-msg") ? { id: active.id, a: active.selectionStart, b: active.selectionEnd } : null;
     renderTop();
-    var html = '<div class="container">' + renderTestBanner();
+    var html = '<div class="container">' + renderTestBanner() + renderBroadcast();
     if (S.timer.status === "not_started") {
       html += renderBriefing();
     } else {
       html += renderTabs();
       if (view === "briefing") {
         html += renderBriefing();
+      } else if (view === "results" && S.timer.status === "finished") {
+        html += renderResults();
       } else {
-        if (S.timer.status === "finished") html += renderFinished();
         html += '<div class="layout">' + renderSidebar() + "<div>" + renderQuestion() + "</div></div>";
       }
     }
     html += "</div>" + renderPaused() + renderModal();
     app.innerHTML = html;
     bindAnswer();
+    var hm = document.getElementById("help-msg");
+    if (hm) hm.addEventListener("input", function () { helpDraft = hm.value; });
+    if (keep) {
+      var el = document.getElementById(keep.id);
+      if (el && !el.disabled) { el.focus(); try { el.setSelectionRange(keep.a, keep.b); } catch (e) {} }
+    }
     renderBusy();
   }
 
@@ -479,6 +575,15 @@
     if (a === "hint-ask") { hintAsk = { id: currentId, level: Number(el.dataset.level) }; render(); return; }
     if (a === "hint-cancel") { hintAsk = null; render(); return; }
     if (a === "hint") { var lv = Number(el.dataset.level); hintAsk = null; act("hint", { qid: currentId, level: lv }); return; }
+    if (a === "help-ask") { helpAsk = currentId; helpDraft = ""; render(); var hmi = document.getElementById("help-msg"); if (hmi) hmi.focus(); return; }
+    if (a === "help-close") { helpAsk = null; render(); return; }
+    if (a === "help-send") {
+      var msg = helpDraft;
+      act("help", { qid: currentId, message: msg }).then(function (r) { if (r) { helpAsk = null; helpDraft = ""; U.toast("Help request sent. The organizer will come to you."); render(); } });
+      return;
+    }
+    if (a === "help-cancel") { act("help_cancel", { qid: currentId }); return; }
+    if (a === "print") { window.print(); return; }
     if (a === "copy") {
       var v = el.dataset.value || "";
       if (navigator.clipboard) navigator.clipboard.writeText(v).then(function () { U.toast("Copied to clipboard."); }, function () { U.toast("Copy failed. Select the text and copy it manually.", "bad"); });
@@ -501,13 +606,21 @@
     if (el && S) el.textContent = U.duration(elapsedNow());
   }, 1000);
 
-  window.addEventListener("focus", function () {
-    if (S && !busy && !modal) {
-      api.call("state", { token: token }).then(function (res) {
-        if (res && res.ok) { S = res; receivedAt = Date.now(); if (!document.activeElement || document.activeElement.id !== "answer") render(); }
-      });
-    }
-  });
+  function poll() {
+    if (!S || busy || modal || document.hidden) return;
+    api.call("state", { token: token }).then(function (res) {
+      if (!res || !res.ok || busy) return;
+      var changed = JSON.stringify(res.questions) !== JSON.stringify(S.questions) ||
+        JSON.stringify(res.broadcast) !== JSON.stringify(S.broadcast) ||
+        res.timer.status !== S.timer.status || res.timer.adminPaused !== S.timer.adminPaused || res.review !== S.review;
+      if (changed) setState(res); else { S = res; receivedAt = Date.now(); }
+    });
+  }
+
+  setInterval(poll, 15000);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) poll(); });
+
+  window.addEventListener("focus", poll);
 
   load();
 })();

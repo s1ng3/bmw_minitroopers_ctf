@@ -10,6 +10,8 @@
   var content = document.getElementById("dash-content");
   var liveEl = document.getElementById("live");
   var includeTest = document.getElementById("include-test");
+  var modalRoot = document.createElement("div");
+  document.body.appendChild(modalRoot);
 
   var session = sessionStorage.getItem(KEY);
   var data = null;
@@ -17,6 +19,10 @@
   var lastOk = 0;
   var poll = null;
   var loading = false;
+  var busy = false;
+  var modal = null;
+  var broadcastDraft = "";
+  var tierNames = { easy: "Easy", medium: "Medium", hard: "Medium-hard" };
 
   function showLogin(message) {
     session = null;
@@ -62,8 +68,21 @@
     if (s) await api.call("admin.logout", { session: s });
   });
 
+  function accept(res) {
+    if (!res.ok) {
+      if (res.code === "auth") { showLogin(res.error); return false; }
+      U.toast(res.error || "Something went wrong.", "bad");
+      return false;
+    }
+    data = res;
+    receivedAt = Date.now();
+    lastOk = Date.now();
+    render();
+    return true;
+  }
+
   async function refresh() {
-    if (!session || loading) return;
+    if (!session || loading || busy) return;
     loading = true;
     var res = await api.call("admin.overview", { session: session });
     loading = false;
@@ -73,10 +92,23 @@
       liveEl.querySelector(".live-text").textContent = "Connection problem, retrying";
       return;
     }
-    data = res;
-    receivedAt = Date.now();
-    lastOk = Date.now();
-    render();
+    accept(res);
+  }
+
+  async function act(action, payload, message) {
+    if (busy) return false;
+    busy = true;
+    setBusy();
+    var res = await api.call(action, Object.assign({ session: session }, payload || {}));
+    busy = false;
+    var ok = accept(res);
+    setBusy();
+    if (ok && message) U.toast(message);
+    return ok;
+  }
+
+  function setBusy() {
+    document.querySelectorAll("[data-busy]").forEach(function (el) { el.disabled = busy; });
   }
 
   function activeMs(p) {
@@ -85,22 +117,50 @@
     return ms;
   }
 
-  function statusText(s) {
-    return { not_started: "Not started", running: "Running", paused: "Paused", finished: "Finished" }[s] || s;
+  function statusText(t) {
+    if (t.status === "paused" && t.adminPaused) return "Paused by you";
+    return { not_started: "Not started", running: "Running", paused: "Paused", finished: "Finished" }[t.status] || t.status;
   }
 
   function visiblePlayers() {
     return data.players.filter(function (p) { return p.role !== "test" || includeTest.checked; });
   }
 
+  function qById(id) {
+    for (var i = 0; i < data.questions.length; i++) if (data.questions[i].id === id) return data.questions[i];
+    return null;
+  }
+
+  function pById(id) {
+    for (var i = 0; i < data.players.length; i++) if (data.players[i].id === id) return data.players[i];
+    return null;
+  }
+
+  function valueNow(q, s) {
+    return Math.round(q.points * Math.max(0, 1 - 0.15 * s.hints - 0.25 * s.wrong));
+  }
+
+  function helpCount(p) {
+    return data.questions.filter(function (q) { return p.questions[q.id].help; }).length;
+  }
+
   function playerCard(p) {
     var t = p.totals;
     var pct = t.max ? (t.score / t.max) * 100 : 0;
-    var tiers = data.questions.reduce(function (acc, q) { if (acc.indexOf(q.tier) === -1) acc.push(q.tier); return acc; }, []);
-    var tierNames = { easy: "Easy", medium: "Medium", hard: "Medium-hard" };
-    return '<section class="card pcard">' +
-      '<div class="pcard-head"><div class="pcard-name">' + U.esc(p.name) + (p.role === "test" ? ' <span class="tag tag-warn" style="margin-left:6px">Test</span>' : "") + "</div>" +
-      '<span class="pill ' + p.timer.status + '">' + statusText(p.timer.status) + "</span></div>" +
+    var tiers = ["easy", "medium", "hard"];
+    var hc = helpCount(p);
+    var controls = "";
+    if (p.timer.status === "running" || (p.timer.status === "paused" && !p.timer.adminPaused)) {
+      controls += '<button class="btn btn-sm" data-action="pause" data-player="' + p.id + '" data-busy>Pause timer</button>';
+    }
+    if (p.timer.status === "paused") {
+      controls += '<button class="btn btn-sm btn-primary" data-action="resume" data-player="' + p.id + '" data-busy>Resume timer</button>';
+    }
+    controls += '<button class="btn btn-sm btn-danger" data-action="reset-ask" data-player="' + p.id + '" data-busy>Reset</button>';
+    return '<section class="card pcard' + (hc ? " needs-help" : "") + '">' +
+      '<div class="pcard-head"><div class="pcard-name">' + U.esc(p.name) + (p.role === "test" ? ' <span class="tag tag-warn" style="margin-left:6px">Test</span>' : "") +
+      (hc ? ' <span class="tag tag-help">Needs help (' + hc + ")</span>" : "") + "</div>" +
+      '<span class="pill ' + p.timer.status + (p.timer.adminPaused ? " admin" : "") + '">' + statusText(p.timer) + "</span></div>" +
       '<div class="score-line"><span class="big">' + U.num(t.score) + '</span><span class="of">/ ' + U.num(t.max) + " points</span></div>" +
       '<div class="bar"><span class="fill-ok" style="width:' + pct + '%"></span></div>' +
       '<div class="kv-grid">' +
@@ -117,46 +177,99 @@
       }).join("") + "</div>" +
       '<div class="pcard-foot"><span>Started ' + (p.timer.startedAt ? U.clock(p.timer.startedAt) : "-") + (p.timer.finishedAt ? ", finished " + U.clock(p.timer.finishedAt) : "") + "</span>" +
       "<span>Last activity " + U.ago(p.lastActivity, data.serverTime + (Date.now() - receivedAt)) + "</span></div>" +
+      '<div class="pcard-actions no-print">' + controls + "</div>" +
       "</section>";
   }
 
-  function cell(qs) {
+  function cell(p, q) {
+    var qs = p.questions[q.id];
     var extra = [];
     if (qs.hints) extra.push(qs.hints + (qs.hints === 1 ? " hint" : " hints"));
     if (qs.wrong) extra.push(qs.wrong + " wrong");
     var meta = extra.join(", ");
+    var inner;
     if (qs.status === "solved") {
-      return '<span class="cell"><span class="chip ok">+' + qs.earned + "</span>" +
-        '<span class="meta">' + (qs.solvedAfterMs != null ? "at " + U.shortDuration(qs.solvedAfterMs) : "") + (meta ? (qs.solvedAfterMs != null ? ", " : "") + meta : "") + "</span></span>";
+      inner = '<span class="chip ok">+' + qs.earned + "</span>" +
+        '<span class="meta">' + (qs.accepted ? "accepted" : "") + (qs.solvedAfterMs != null ? (qs.accepted ? ", " : "") + "at " + U.shortDuration(qs.solvedAfterMs) : "") + (meta ? ", " + meta : "") + "</span>";
+    } else if (qs.status === "locked") {
+      inner = '<span class="chip bad">Locked</span><span class="meta">' + meta + "</span>";
+    } else if (qs.hints || qs.wrong) {
+      inner = '<span class="chip prog">Working</span><span class="meta">' + meta + "</span>";
+    } else {
+      inner = '<span class="chip none">Open</span>';
     }
-    if (qs.status === "locked") return '<span class="cell"><span class="chip bad">Locked</span><span class="meta">' + meta + "</span></span>";
-    if (qs.hints || qs.wrong) return '<span class="cell"><span class="chip prog">Working</span><span class="meta">' + meta + "</span></span>";
-    return '<span class="cell"><span class="chip none">Open</span></span>';
+    if (qs.help) inner += '<span class="chip help">Help</span>';
+    return '<button class="cell cell-btn' + (qs.help ? " has-help" : "") + '" data-action="cell" data-player="' + p.id + '" data-qid="' + q.id + '" title="Manage ' + U.esc(p.name) + ", " + q.id + '">' + inner + "</button>";
   }
 
   function matrix(players) {
     var head = "<tr><th>Question</th><th>Points</th>" + players.map(function (p) { return "<th>" + U.esc(p.name) + "</th>"; }).join("") + "</tr>";
     var rows = data.questions.map(function (q) {
       return '<tr><td class="qcell"><span class="id">' + q.id + "</span>" + U.esc(q.title) + "</td><td>" + q.points + "</td>" +
-        players.map(function (p) { return "<td>" + cell(p.questions[q.id]) + "</td>"; }).join("") + "</tr>";
+        players.map(function (p) { return "<td>" + cell(p, q) + "</td>"; }).join("") + "</tr>";
     }).join("");
     return '<section class="card table-wrap"><table class="matrix"><thead>' + head + "</thead><tbody>" + rows + "</tbody></table></section>";
   }
 
+  function helpQueue(players) {
+    var items = [];
+    players.forEach(function (p) {
+      data.questions.forEach(function (q) {
+        var h = p.questions[q.id].help;
+        if (h) items.push({ p: p, q: q, h: h });
+      });
+    });
+    items.sort(function (a, b) { return a.h.ts - b.h.ts; });
+    if (!items.length) return '<section class="card"><div class="empty">No open help requests.</div></section>';
+    return '<section class="card help-queue"><ul class="feed">' + items.map(function (it) {
+      return '<li class="help-row"><span class="t">' + U.clock(it.h.ts) + '</span><span class="who">' + U.esc(it.p.name) + "</span>" +
+        '<span class="what"><strong>' + it.q.id + "</strong> " + U.esc(it.q.title) + (it.h.message ? '<span class="help-msg">“' + U.esc(it.h.message) + "”</span>" : "") +
+        '<span class="help-actions"><button class="btn btn-sm" data-action="cell" data-player="' + it.p.id + '" data-qid="' + it.q.id + '">Open</button>' +
+        '<button class="btn btn-sm btn-primary" data-action="help-done" data-player="' + it.p.id + '" data-qid="' + it.q.id + '" data-busy>Mark handled</button></span></span></li>';
+    }).join("") + "</ul></section>";
+  }
+
+  function controlPanel() {
+    var b = data.broadcast;
+    var released = data.reviewReleased;
+    return '<div class="control-grid no-print">' +
+      '<section class="card card-pad"><h3 class="panel-h">Message to students</h3>' +
+      (b ? '<div class="broadcast" style="margin:0 0 12px"><div class="broadcast-k">Showing now &middot; since ' + U.clock(b.ts) + '</div><div class="broadcast-t">' + U.esc(b.text) + "</div></div>"
+         : '<p class="muted small">No message is showing right now.</p>') +
+      '<div class="bc-row"><input class="input" id="bc-input" maxlength="240" placeholder="For example: Wiz is slow, give it a minute" value="' + U.esc(broadcastDraft) + '">' +
+      '<button class="btn btn-primary" data-action="broadcast" data-busy>Send</button>' +
+      (b ? '<button class="btn btn-ghost" data-action="broadcast-clear" data-busy>Remove</button>' : "") + "</div></section>" +
+      '<section class="card card-pad"><h3 class="panel-h">Review after finishing</h3>' +
+      '<p class="muted small">Finished students see an explanation for every question. ' +
+      (data.allStudentsFinished ? "Both students have finished, so the review is already visible." : released ? "You released it, so finished students can see it now." : "It opens automatically when both students have finished.") + "</p>" +
+      '<div style="margin-top:12px">' + (released
+        ? '<button class="btn" data-action="review-off" data-busy>Hide review until both finish</button>'
+        : '<button class="btn btn-primary" data-action="review-on" data-busy>Release review now</button>') + "</div></section>" +
+      "</div>";
+  }
+
   function describe(ev) {
+    var admin = ev.detail === "admin";
     if (ev.type === "start") return "Started the timer";
-    if (ev.type === "pause") return "Paused the timer";
-    if (ev.type === "resume") return "Resumed the timer";
+    if (ev.type === "pause") return admin ? '<span class="ev-org">Timer paused by organizer</span>' : "Paused the timer";
+    if (ev.type === "resume") return admin ? '<span class="ev-org">Timer resumed by organizer</span>' : "Resumed the timer";
     if (ev.type === "finish") return '<span class="ev-ok">Finished the CTF</span>';
-    if (ev.type === "reset") return "Reset the test progress";
+    if (ev.type === "reset") return admin ? '<span class="ev-org">Progress reset by organizer</span>' : "Reset the test progress";
     if (ev.type === "hint") return '<span class="ev-hint">Opened hint ' + U.esc(ev.detail) + " on " + U.esc(ev.qid) + "</span>";
     if (ev.type === "correct") return '<span class="ev-ok">Solved ' + U.esc(ev.qid) + "</span>";
     if (ev.type === "wrong") return '<span class="ev-bad">Wrong answer on ' + U.esc(ev.qid) + "</span> <code>" + U.esc(ev.detail) + "</code>";
+    if (ev.type === "accept") return '<span class="ev-org">Answer on ' + U.esc(ev.qid) + " accepted by organizer</span>";
+    if (ev.type === "unlock") return '<span class="ev-org">' + U.esc(ev.qid) + " unlocked by organizer</span>";
+    if (ev.type === "help") return '<span class="ev-help">Asked for help on ' + U.esc(ev.qid) + "</span>" + (ev.detail ? " <em>“" + U.esc(ev.detail) + "”</em>" : "");
+    if (ev.type === "help_cancel") return "Cancelled the help request on " + U.esc(ev.qid);
+    if (ev.type === "help_done") return '<span class="ev-org">Help on ' + U.esc(ev.qid) + " marked as handled</span>";
+    if (ev.type === "broadcast") return ev.detail ? '<span class="ev-org">Message sent:</span> ' + U.esc(ev.detail) : '<span class="ev-org">Message removed</span>';
+    if (ev.type === "review") return '<span class="ev-org">Review ' + (ev.detail === "on" ? "released" : "hidden") + "</span>";
     return U.esc(ev.type);
   }
 
   function feed() {
-    var items = data.feed.filter(function (ev) { return ev.role !== "test" || includeTest.checked; }).slice(0, 40);
+    var items = data.feed.filter(function (ev) { return ev.role !== "test" || includeTest.checked; }).slice(0, 50);
     if (!items.length) return '<section class="card"><div class="empty">No activity yet. Events show up here as soon as the students start.</div></section>';
     return '<section class="card"><ul class="feed">' + items.map(function (ev) {
       return '<li><span class="t">' + U.clock(ev.ts) + '</span><span class="who">' + U.esc(ev.name) + '</span><span class="what">' + describe(ev) + "</span></li>";
@@ -171,28 +284,139 @@
       pool.forEach(function (p) { var s = p.questions[q.id]; if (s.status === "solved") solved++; wrong += s.wrong; hints += s.hints; });
       return { q: q, solved: solved, wrong: wrong, hints: hints, score: wrong * 2 + hints };
     }).filter(function (r) { return r.wrong || r.hints; }).sort(function (a, b) { return b.score - a.score; }).slice(0, 6);
-    if (!rows.length) return '<section class="card"><div class="empty">Nothing to show yet. The questions that cause the most wrong answers and hints will appear here.</div></section>';
+    if (!rows.length) return '<section class="card"><div class="empty">The questions that cause the most wrong answers and hints will appear here.</div></section>';
     return '<section class="card table-wrap"><table class="matrix"><thead><tr><th>Question</th><th>Wrong</th><th>Hints</th><th>Solved</th></tr></thead><tbody>' +
       rows.map(function (r) {
         return '<tr><td class="qcell"><span class="id">' + r.q.id + "</span>" + U.esc(r.q.title) + "</td><td>" + r.wrong + "</td><td>" + r.hints + "</td><td>" + r.solved + " / " + pool.length + "</td></tr>";
       }).join("") + "</tbody></table></section>";
   }
 
+  function renderModal() {
+    if (!modal) { modalRoot.innerHTML = ""; return; }
+    var p = pById(modal.player);
+    if (!p) { modal = null; modalRoot.innerHTML = ""; return; }
+    var html = "";
+    if (modal.type === "reset") {
+      html = '<div class="overlay"><div class="card modal"><h2>Reset ' + U.esc(p.name) + "?</h2>" +
+        "<p>This clears all of " + U.esc(p.name) + "'s answers, hints, help requests and timer. Their link keeps working and they start from the beginning. The old activity stays in the Sheet for your records.</p>" +
+        '<div class="modal-actions"><button class="btn btn-ghost" data-action="modal-close">Cancel</button><button class="btn btn-danger" data-action="reset" data-player="' + p.id + '" data-busy>Reset ' + U.esc(p.name) + "</button></div></div></div>";
+    } else if (modal.type === "cell") {
+      var q = qById(modal.qid);
+      var s = p.questions[q.id];
+      var now = valueNow(q, s);
+      var status = s.status === "solved" ? (s.accepted ? "Accepted by you" : "Solved") : s.status === "locked" ? "Locked after 3 wrong answers" : (s.hints || s.wrong) ? "Working on it" : "Not attempted";
+      var actions = "";
+      if (s.status !== "solved") {
+        actions += '<div class="action-row"><div><strong>Accept answer</strong><div class="muted small">Marks it as solved and gives ' + now + " of " + q.points + " points (hints and wrong answers still count).</div></div>" +
+          '<button class="btn btn-primary btn-sm" data-action="accept" data-player="' + p.id + '" data-qid="' + q.id + '" data-busy' + (p.timer.startedAt ? "" : " disabled") + ">Accept</button></div>";
+      }
+      if (s.status === "locked") {
+        actions += '<div class="action-row"><div><strong>Unlock</strong><div class="muted small">Gives one more attempt. The penalty for the earlier wrong answers stays.</div></div>' +
+          '<button class="btn btn-sm" data-action="unlock" data-player="' + p.id + '" data-qid="' + q.id + '" data-busy' + (p.timer.finishedAt ? " disabled" : "") + ">Unlock</button></div>";
+      }
+      if (s.help) {
+        actions += '<div class="action-row"><div><strong>Help request</strong><div class="muted small">Asked at ' + U.clock(s.help.ts) + (s.help.message ? ": “" + U.esc(s.help.message) + "”" : "") + "</div></div>" +
+          '<button class="btn btn-sm" data-action="help-done" data-player="' + p.id + '" data-qid="' + q.id + '" data-busy>Mark handled</button></div>';
+      }
+      if (!actions) actions = '<p class="muted small">Nothing to change here. This question is already solved.</p>';
+      var recent = s.wrong ? data.feed.filter(function (ev) { return ev.player === p.id && ev.qid === q.id && ev.type === "wrong"; }).slice(0, Math.min(3, s.wrong)) : [];
+      html = '<div class="overlay"><div class="card modal modal-wide"><div class="eyebrow">' + U.esc(p.name) + " &middot; " + q.id + "</div>" +
+        '<h2 style="margin:6px 0 4px">' + U.esc(q.title) + "</h2>" +
+        '<p class="muted small">' + status + " &middot; " + s.hints + " hints &middot; " + s.wrong + " wrong &middot; " + (s.status === "solved" ? s.earned + " points earned" : "worth " + now + " now") + "</p>" +
+        (recent.length ? '<div class="recent">Recent wrong answers: ' + recent.map(function (ev) { return "<code>" + U.esc(ev.detail) + "</code>"; }).join(" ") + "</div>" : "") +
+        '<div class="actions-list">' + actions + "</div>" +
+        '<div class="modal-actions"><button class="btn btn-ghost" data-action="modal-close">Close</button></div></div></div>';
+    }
+    modalRoot.innerHTML = html;
+    setBusy();
+  }
+
   function render() {
     if (!data) return;
+    var bc = document.getElementById("bc-input");
+    var bcFocus = bc && document.activeElement === bc;
+    if (bc) broadcastDraft = bc.value;
     var players = visiblePlayers();
     content.innerHTML =
-      '<div class="section-head" style="margin-top:6px"><h2>Players</h2><span class="muted" style="font-size:13px">Updates every 10 seconds</span></div>' +
+      '<div class="print-only print-title"><h1>BMW MiniTrooper CTF results</h1><p>Exported ' + new Date().toLocaleString() + "</p></div>" +
+      controlPanel() +
+      '<div class="no-print"><div class="section-head"><h2>Help requests</h2><span class="muted small">Oldest first</span></div>' +
+      helpQueue(players) + "</div>" +
+      '<div class="section-head"><h2>Players</h2><span class="head-actions no-print"><button class="btn btn-sm" data-action="csv">Export CSV</button><button class="btn btn-sm" data-action="print">Download PDF</button></span></div>' +
       '<div class="player-grid">' + players.map(playerCard).join("") + "</div>" +
-      '<div class="section-head"><h2>Question breakdown</h2><span class="muted" style="font-size:13px">Points earned, time solved after start, hints and wrong answers</span></div>' +
+      '<div class="section-head"><h2>Question breakdown</h2><span class="muted small no-print">Click a cell to accept an answer, unlock a question or handle a help request</span></div>' +
       matrix(players) +
-      '<div class="two-col">' +
-      '<div><div class="section-head"><h2>Live activity</h2><span class="muted" style="font-size:13px">Newest first</span></div>' + feed() + "</div>" +
-      '<div><div class="section-head"><h2>Toughest questions</h2><span class="muted" style="font-size:13px">Most wrong answers and hints</span></div>' + questionStats(players) + "</div>" +
+      '<div class="two-col no-print">' +
+      '<div><div class="section-head"><h2>Live activity</h2><span class="muted small">Newest first</span></div>' + feed() + "</div>" +
+      '<div><div class="section-head"><h2>Toughest questions</h2><span class="muted small">Most wrong answers and hints</span></div>' + questionStats(players) + "</div>" +
       "</div>";
+    var bc2 = document.getElementById("bc-input");
+    if (bc2) {
+      bc2.addEventListener("input", function () { broadcastDraft = bc2.value; });
+      bc2.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); sendBroadcast(); } });
+      if (bcFocus) { bc2.focus(); bc2.setSelectionRange(bc2.value.length, bc2.value.length); }
+    }
+    renderModal();
+    setBusy();
     liveEl.classList.remove("stale");
     liveEl.querySelector(".live-text").textContent = "Live, updated " + U.clock(lastOk);
   }
+
+  function sendBroadcast() {
+    var text = (broadcastDraft || "").trim();
+    if (!text) { U.toast("Type a message first.", "bad"); return; }
+    act("admin.broadcast", { text: text }, "Message sent to the students.").then(function (ok) { if (ok) { broadcastDraft = ""; render(); } });
+  }
+
+  function csvCell(v) {
+    var s = String(v == null ? "" : v);
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+
+  function exportCsv() {
+    var rows = [["player", "question", "title", "level", "max_points", "status", "points_earned", "hints", "wrong_answers", "solved_after", "accepted_by_organizer"]];
+    data.players.filter(function (p) { return p.role !== "test" || includeTest.checked; }).forEach(function (p) {
+      data.questions.forEach(function (q) {
+        var s = p.questions[q.id];
+        rows.push([p.name, q.id, q.title, tierNames[q.tier], q.points, s.status, s.earned, s.hints, s.wrong, s.solvedAfterMs != null ? U.duration(s.solvedAfterMs) : "", s.accepted ? "yes" : "no"]);
+      });
+      rows.push([p.name, "TOTAL", "", "", p.totals.max, p.timer.status, p.totals.score, p.totals.hintsUsed, p.totals.wrong, U.duration(activeMs(p)), ""]);
+    });
+    var text = rows.map(function (r) { return r.map(csvCell).join(","); }).join("\r\n");
+    var blob = new Blob(["﻿" + text], { type: "text/csv;charset=utf-8" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "minitrooper-ctf-results-" + new Date().toISOString().slice(0, 10) + ".csv";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+
+  function onClick(e) {
+    var el = e.target.closest("[data-action]");
+    if (!el || el.disabled) return;
+    var a = el.dataset.action;
+    var player = el.dataset.player;
+    var qid = el.dataset.qid;
+    if (a === "cell") { modal = { type: "cell", player: player, qid: qid }; renderModal(); return; }
+    if (a === "modal-close") { modal = null; renderModal(); return; }
+    if (a === "reset-ask") { modal = { type: "reset", player: player }; renderModal(); return; }
+    if (a === "reset") { modal = null; act("admin.reset", { player: player }, "Progress reset."); return; }
+    if (a === "pause") { act("admin.pause", { player: player }, "Timer paused."); return; }
+    if (a === "resume") { act("admin.resume", { player: player }, "Timer resumed."); return; }
+    if (a === "accept") { act("admin.accept", { player: player, qid: qid }, qid + " accepted.").then(function (ok) { if (ok) { modal = null; renderModal(); } }); return; }
+    if (a === "unlock") { act("admin.unlock", { player: player, qid: qid }, qid + " unlocked.").then(function (ok) { if (ok) { modal = null; renderModal(); } }); return; }
+    if (a === "help-done") { act("admin.help_done", { player: player, qid: qid }, "Help request marked as handled.").then(function (ok) { if (ok && modal) { modal = null; renderModal(); } }); return; }
+    if (a === "broadcast") { sendBroadcast(); return; }
+    if (a === "broadcast-clear") { act("admin.broadcast", { text: "" }, "Message removed."); return; }
+    if (a === "review-on") { act("admin.review", { on: true }, "Review released to finished students."); return; }
+    if (a === "review-off") { act("admin.review", { on: false }, "Review hidden until both students finish."); return; }
+    if (a === "csv") { exportCsv(); return; }
+    if (a === "print") { window.print(); return; }
+  }
+
+  content.addEventListener("click", onClick);
+  modalRoot.addEventListener("click", onClick);
 
   setInterval(function () {
     if (!data) return;
