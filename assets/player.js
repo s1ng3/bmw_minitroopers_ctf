@@ -24,8 +24,6 @@
   C.questions.forEach(function (q) { byId[q.id] = q; });
   var tierLabel = {};
   C.tiers.forEach(function (t) { tierLabel[t.key] = t.label; });
-  var sections = {};
-  C.sections.forEach(function (s) { sections[s.key] = s; });
 
   function whereLabel(w) {
     if (w === "-" || !w) return "Research";
@@ -118,53 +116,90 @@
     return (list || []).map(function (p) { return "<p>" + U.esc(p) + "</p>"; }).join("");
   }
 
-  function sectionCard(key, extraClass) {
-    var s = sections[key];
-    if (!s) return "";
-    return '<section class="card card-pad' + (extraClass ? " " + extraClass : "") + '"><h2>' + U.esc(s.title) + "</h2>" + paragraphs(s.paragraphs) + "</section>";
-  }
-
-  function gettingStarted() {
-    var a = S.access || {};
-    return '<section class="card card-pad span-2"><h2>Getting started</h2>' +
-      "<p>First, open the lab and press Start. Then open the Wiz portal in split view, so you can see the lab and Wiz side by side. To do that, right-click the Wiz portal button below and choose \"Open link in split view\" (or use Option+Command+Click on Mac, or Ctrl+Win+Alt+Click on Windows). Log in to Wiz with the credentials below.</p>" +
-      '<div class="access-links">' +
-      '<a class="btn" href="' + U.esc(a.labUrl) + '" target="_blank" rel="noopener">Open the lab</a>' +
-      '<a class="btn" href="' + U.esc(a.wizUrl) + '" target="_blank" rel="noopener">Open the Wiz portal</a>' +
-      "</div>" +
-      '<div class="access-grid">' +
-      '<div class="access-item"><div><div class="k">Wiz username</div><div class="v">' + U.esc(a.wizUser) + '</div></div><button class="btn btn-sm" data-action="copy" data-value="' + U.esc(a.wizUser) + '">Copy</button></div>' +
-      '<div class="access-item"><div><div class="k">Wiz password</div><div class="v">' + U.esc(a.wizPass) + '</div></div><button class="btn btn-sm" data-action="copy" data-value="' + U.esc(a.wizPass) + '">Copy</button></div>' +
-      "</div></section>";
+  function copyRow(label, value) {
+    return '<div class="cred"><span class="cred-k">' + label + '</span><code class="cred-v">' + U.esc(value) + '</code>' +
+      '<button class="btn btn-sm btn-ghost" data-action="copy" data-value="' + U.esc(value) + '">Copy</button></div>';
   }
 
   function renderBriefing() {
     var notStarted = S.timer.status === "not_started";
-    var welcome = sections["welcome"];
+    var a = S.access || {};
     var hero =
-      '<div class="hero">' +
-      '<section class="card card-pad hero-main">' +
+      '<section class="card brief-hero">' +
+      '<div class="brief-hero-text">' +
       '<div class="eyebrow">Capture the Flag</div>' +
       "<h1>" + U.esc(C.title) + " <span>" + U.esc(C.subtitle) + "</span></h1>" +
-      paragraphs(welcome ? welcome.paragraphs : []) +
+      '<p class="lead">A beginner-friendly security treasure hunt. Find 16 flags hidden in a code lab and the Wiz portal.</p>' +
       (notStarted
-        ? '<div class="hero-actions"><button class="btn btn-primary btn-lg" data-action="start" data-busy>Start the CTF</button><span class="muted" style="font-size:13.5px">The timer starts when you press Start. It only measures your time, there is no time limit.</span></div>'
-        : '<div class="hero-actions"><button class="btn btn-primary" data-action="tab" data-tab="questions">Go to the questions</button></div>') +
-      "</section>" +
-      '<div class="hero-side">' +
-      '<div class="mini-stat card"><div class="num">16</div><div class="cap">flags to capture</div></div>' +
-      '<div class="mini-stat card"><div class="num">3,000</div><div class="cap">points in total</div></div>' +
-      '<div class="mini-stat card"><div class="num">2</div><div class="cap">hints per question</div></div>' +
-      '<div class="mini-stat card"><div class="num">3</div><div class="cap">attempts per question</div></div>' +
-      "</div></div>";
-    return hero +
-      '<div class="briefing">' +
-      sectionCard("the-story", "span-2") +
-      gettingStarted() +
-      sectionCard("rules", "span-2") +
-      sectionCard("tips-for-first-timers") +
-      sectionCard("getting-around-wiz") +
-      sectionCard("mini-glossary", "span-2") +
+        ? '<div class="hero-actions"><button class="btn btn-primary btn-lg" data-action="start" data-busy>Start the CTF</button><span class="muted small">No time limit. The timer only measures your time.</span></div>'
+        : '<div class="hero-actions"><button class="btn btn-primary" data-action="tab" data-tab="questions">Back to the questions</button></div>') +
+      "</div>" +
+      '<div class="brief-stats">' +
+      '<div><strong>16</strong><span>flags</span></div>' +
+      '<div><strong>3,000</strong><span>points</span></div>' +
+      '<div><strong>2</strong><span>hints each</span></div>' +
+      '<div><strong>3</strong><span>attempts each</span></div>' +
+      "</div></section>";
+
+    var mission =
+      '<section class="card card-pad">' +
+      '<h2 class="brief-h">The mission</h2>' +
+      '<p>The "Beyond AI" website runs on a library with a critical vulnerability, and someone left cloud keys in its code. You are the security team: collect the evidence.</p>' +
+      '<div class="where-row">' +
+      '<div class="where"><span class="tag tag-ice">LAB</span><span>The Instruqt code lab: files, Pull Request #42 and the terminal</span></div>' +
+      '<div class="where"><span class="tag tag-ice">WIZ</span><span>The Wiz security portal: issues, resources and their details</span></div>' +
+      "</div></section>";
+
+    var setup =
+      '<section class="card card-pad">' +
+      '<h2 class="brief-h">Get set up</h2>' +
+      '<div class="steps">' +
+      '<div class="step"><div class="step-n">1</div><div class="step-body"><div class="step-t">Open the lab</div><p>Press Start inside the lab.</p>' +
+      '<a class="btn btn-sm" href="' + U.esc(a.labUrl) + '" target="_blank" rel="noopener">Open the lab</a></div></div>' +
+      '<div class="step"><div class="step-n">2</div><div class="step-body"><div class="step-t">Open Wiz side by side</div><p>Right-click the button and choose "Open link in split view".</p>' +
+      '<a class="btn btn-sm" href="' + U.esc(a.wizUrl) + '" target="_blank" rel="noopener">Open the Wiz portal</a></div></div>' +
+      '<div class="step"><div class="step-n">3</div><div class="step-body"><div class="step-t">Log in to Wiz</div>' +
+      copyRow("User", a.wizUser) + copyRow("Pass", a.wizPass) + "</div></div>" +
+      "</div></section>";
+
+    var scoring =
+      '<section class="card card-pad">' +
+      '<h2 class="brief-h">How scoring works</h2>' +
+      '<div class="rule-tiles">' +
+      '<div class="rule"><strong>-15%</strong><span>per hint you open</span></div>' +
+      '<div class="rule"><strong>-25%</strong><span>per wrong answer</span></div>' +
+      '<div class="rule"><strong>3 strikes</strong><span>locks the question at 0</span></div>' +
+      '<div class="rule"><strong>Never below 0</strong><span>other points stay safe</span></div>' +
+      "</div>" +
+      '<p class="muted small" style="margin-top:14px">Easy 100, medium 200, medium-hard 300 points. Solve in any order. Capitals don\'t matter, and you can type or paste answers.</p>' +
+      "</section>";
+
+    var tips =
+      '<details class="card fold"><summary>Tips for first-timers</summary><div class="fold-body"><ul class="clean">' +
+      "<li>Hover anything underlined or marked in red. Details hide in pop-ups.</li>" +
+      "<li>In Wiz, start from Issues and use the search box with names or IDs from the lab.</li>" +
+      "<li>Clicking an issue opens a side panel. Scroll down and check its tabs.</li>" +
+      "<li>Claude Code can explain new words, but it can't see the lab or Wiz for you.</li>" +
+      "<li>Stuck? A hint costs less than a wrong guess.</li>" +
+      "<li>Only look around in Wiz. Please don't change anything.</li>" +
+      "</ul></div></details>";
+
+    var glossary =
+      '<details class="card fold"><summary>Mini glossary</summary><div class="fold-body"><dl class="gloss">' +
+      "<div><dt>CVE</dt><dd>Public ID of one security bug</dd></div>" +
+      "<div><dt>CVSS</dt><dd>Severity score from 0 to 10</dd></div>" +
+      "<div><dt>RCE</dt><dd>An attacker runs commands on your server</dd></div>" +
+      "<div><dt>Package</dt><dd>A ready-made library, listed in package.json</dd></div>" +
+      "<div><dt>Secret</dt><dd>A password, key or token</dd></div>" +
+      "<div><dt>Container</dt><dd>An app packed with everything it needs</dd></div>" +
+      "<div><dt>Kubernetes</dt><dd>Runs many containers. EKS is Amazon's version</dd></div>" +
+      "<div><dt>Pull Request</dt><dd>A proposed code change, reviewed before merging</dd></div>" +
+      "</dl></div></details>";
+
+    return '<div class="brief">' + hero +
+      '<div class="brief-grid">' + mission + scoring + "</div>" +
+      setup +
+      '<div class="brief-grid">' + tips + glossary + "</div>" +
       "</div>";
   }
 
