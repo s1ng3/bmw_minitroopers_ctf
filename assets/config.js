@@ -1,0 +1,3 @@
+window.CTF_CONFIG = {
+  apiUrl: "PASTE_YOUR_APPS_SCRIPT_WEB_APP_URL_HERE"
+};

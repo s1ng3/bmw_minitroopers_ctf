@@ -1,0 +1,478 @@
+(function () {
+  var C = window.CTF_CONTENT;
+  var U = window.CtfUi;
+  var api = window.CtfApi;
+  var body = document.body;
+  var mode = body.dataset.mode === "test" ? "test" : "student";
+  var token = mode === "test" ? body.dataset.token : new URLSearchParams(location.search).get("p");
+
+  var app = document.getElementById("app");
+  var topRight = document.getElementById("topbar-right");
+
+  var S = null;
+  var receivedAt = 0;
+  var view = "questions";
+  var currentId = C.questions[0].id;
+  var busy = false;
+  var drafts = {};
+  var feedback = {};
+  var hintAsk = null;
+  var modal = null;
+  var lockTimer = null;
+
+  var byId = {};
+  C.questions.forEach(function (q) { byId[q.id] = q; });
+  var tierLabel = {};
+  C.tiers.forEach(function (t) { tierLabel[t.key] = t.label; });
+  var sections = {};
+  C.sections.forEach(function (s) { sections[s.key] = s; });
+
+  function whereLabel(w) {
+    if (w === "-" || !w) return "Research";
+    return w;
+  }
+
+  function elapsedNow() {
+    if (!S) return 0;
+    var base = S.timer.elapsedMs || 0;
+    if (S.timer.status === "running") base += Date.now() - receivedAt;
+    return base;
+  }
+
+  function hintCost(q) { return Math.round(q.points * 0.15); }
+  function wrongCost(q) { return Math.round(q.points * 0.25); }
+
+  function setState(next) {
+    S = next;
+    receivedAt = Date.now();
+    if (S.timer.status === "not_started") view = "briefing";
+    render();
+  }
+
+  async function load() {
+    if (!token) {
+      showError("This page needs your personal link. Please use the link the organizer sent you.");
+      return;
+    }
+    var res = await api.call("state", { token: token });
+    if (!res.ok) { showError(res.error); return; }
+    var firstOpen = C.questions.find(function (q) { return res.questions[q.id].status === "open"; });
+    if (firstOpen) currentId = firstOpen.id;
+    setState(res);
+  }
+
+  async function act(action, data) {
+    if (busy) return null;
+    busy = true;
+    renderBusy();
+    var res = await api.call(action, Object.assign({ token: token }, data || {}));
+    busy = false;
+    if (!res.ok) {
+      renderBusy();
+      U.toast(res.error || "Something went wrong.", "bad");
+      return null;
+    }
+    setState(res);
+    return res;
+  }
+
+  function renderBusy() {
+    document.querySelectorAll("[data-busy]").forEach(function (el) { el.disabled = busy; });
+  }
+
+  function showError(text) {
+    topRight.innerHTML = "";
+    app.innerHTML =
+      '<div class="center-state"><div class="card">' +
+      '<div class="eyebrow">Access problem</div>' +
+      '<h2 style="margin:10px 0 12px">We could not open your CTF</h2>' +
+      "<p>" + U.esc(text) + "</p>" +
+      '<button class="btn" data-action="reload" style="margin-top:12px">Try again</button>' +
+      "</div></div>";
+  }
+
+  function renderTop() {
+    var t = S.timer;
+    var timerButtons = "";
+    if (t.status === "not_started") {
+      timerButtons = '<button class="btn btn-primary btn-sm btn-round" data-action="start" data-busy>Start timer</button>';
+    } else if (t.status === "running") {
+      timerButtons = '<button class="btn btn-sm btn-round" data-action="pause" data-busy>Pause</button>' +
+        '<button class="btn btn-sm btn-round btn-ghost" data-action="finish-ask" data-busy>Finish</button>';
+    } else if (t.status === "paused") {
+      timerButtons = '<button class="btn btn-primary btn-sm btn-round" data-action="resume" data-busy>Resume</button>';
+    } else {
+      timerButtons = '<span class="tag tag-ice">Finished</span>';
+    }
+    var done = S.totals.solved + S.totals.locked;
+    topRight.innerHTML =
+      '<div class="player-chip">Player <strong>' + U.esc(S.player.name) + "</strong></div>" +
+      '<div class="stat-inline"><span class="label">Score</span><span class="value">' + U.num(S.totals.score) + " <small>/ " + U.num(S.totals.max) + "</small></span></div>" +
+      '<div class="stat-inline"><span class="label">Progress</span><span class="value">' + done + " <small>/ " + C.questions.length + "</small></span></div>" +
+      '<div class="timer" data-status="' + t.status + '" title="The timer only measures how long you take. There is no time limit.">' +
+      '<span class="timer-dot"></span><span class="timer-value" id="timer-value">' + U.duration(elapsedNow()) + "</span>" +
+      timerButtons + "</div>";
+  }
+
+  function paragraphs(list) {
+    return (list || []).map(function (p) { return "<p>" + U.esc(p) + "</p>"; }).join("");
+  }
+
+  function sectionCard(key, extraClass) {
+    var s = sections[key];
+    if (!s) return "";
+    return '<section class="card card-pad' + (extraClass ? " " + extraClass : "") + '"><h2>' + U.esc(s.title) + "</h2>" + paragraphs(s.paragraphs) + "</section>";
+  }
+
+  function gettingStarted() {
+    var a = S.access || {};
+    return '<section class="card card-pad span-2"><h2>Getting started</h2>' +
+      "<p>First, open the lab and press Start. Then open the Wiz portal in split view, so you can see the lab and Wiz side by side. To do that, right-click the Wiz portal button below and choose \"Open link in split view\" (or use Option+Command+Click on Mac, or Ctrl+Win+Alt+Click on Windows). Log in to Wiz with the credentials below.</p>" +
+      '<div class="access-links">' +
+      '<a class="btn" href="' + U.esc(a.labUrl) + '" target="_blank" rel="noopener">Open the lab</a>' +
+      '<a class="btn" href="' + U.esc(a.wizUrl) + '" target="_blank" rel="noopener">Open the Wiz portal</a>' +
+      "</div>" +
+      '<div class="access-grid">' +
+      '<div class="access-item"><div><div class="k">Wiz username</div><div class="v">' + U.esc(a.wizUser) + '</div></div><button class="btn btn-sm" data-action="copy" data-value="' + U.esc(a.wizUser) + '">Copy</button></div>' +
+      '<div class="access-item"><div><div class="k">Wiz password</div><div class="v">' + U.esc(a.wizPass) + '</div></div><button class="btn btn-sm" data-action="copy" data-value="' + U.esc(a.wizPass) + '">Copy</button></div>' +
+      "</div></section>";
+  }
+
+  function renderBriefing() {
+    var notStarted = S.timer.status === "not_started";
+    var welcome = sections["welcome"];
+    var hero =
+      '<div class="hero">' +
+      '<section class="card card-pad hero-main">' +
+      '<div class="eyebrow">Capture the Flag</div>' +
+      "<h1>" + U.esc(C.title) + " <span>" + U.esc(C.subtitle) + "</span></h1>" +
+      paragraphs(welcome ? welcome.paragraphs : []) +
+      (notStarted
+        ? '<div class="hero-actions"><button class="btn btn-primary btn-lg" data-action="start" data-busy>Start the CTF</button><span class="muted" style="font-size:13.5px">The timer starts when you press Start. It only measures your time, there is no time limit.</span></div>'
+        : '<div class="hero-actions"><button class="btn btn-primary" data-action="tab" data-tab="questions">Go to the questions</button></div>') +
+      "</section>" +
+      '<div class="hero-side">' +
+      '<div class="mini-stat card"><div class="num">16</div><div class="cap">flags to capture</div></div>' +
+      '<div class="mini-stat card"><div class="num">3,000</div><div class="cap">points in total</div></div>' +
+      '<div class="mini-stat card"><div class="num">2</div><div class="cap">hints per question</div></div>' +
+      '<div class="mini-stat card"><div class="num">3</div><div class="cap">attempts per question</div></div>' +
+      "</div></div>";
+    return hero +
+      '<div class="briefing">' +
+      sectionCard("the-story", "span-2") +
+      gettingStarted() +
+      sectionCard("rules", "span-2") +
+      sectionCard("tips-for-first-timers") +
+      sectionCard("getting-around-wiz") +
+      sectionCard("mini-glossary", "span-2") +
+      "</div>";
+  }
+
+  function statusIcon(qs) {
+    if (qs.status === "solved") return U.icons.solved;
+    if (qs.status === "locked") return U.icons.locked;
+    if (qs.wrong > 0 || qs.hints > 0) return U.icons.progress;
+    return U.icons.open;
+  }
+
+  function renderSidebar() {
+    var t = S.totals;
+    var okPct = (t.solved / C.questions.length) * 100;
+    var lockPct = (t.locked / C.questions.length) * 100;
+    var html = '<aside class="card sidebar">' +
+      '<div class="progress-block">' +
+      '<div class="progress-row"><span>Solved <strong>' + t.solved + "</strong> &middot; Locked <strong>" + t.locked + "</strong></span><span><strong>" + t.open + "</strong> open</span></div>" +
+      '<div class="bar"><span class="fill-ok" style="width:' + okPct + '%"></span><span class="fill-lock" style="width:' + lockPct + '%"></span></div>' +
+      "</div>";
+    C.tiers.forEach(function (tier) {
+      var items = C.questions.filter(function (q) { return q.tier === tier.key; });
+      var solved = items.filter(function (q) { return S.questions[q.id].status === "solved"; }).length;
+      html += '<div class="nav-group"><div class="nav-group-title"><span>' + U.esc(tier.label) + " &middot; " + tier.points + " pts</span><span>" + solved + "/" + items.length + "</span></div>";
+      items.forEach(function (q) {
+        var qs = S.questions[q.id];
+        var cls = "nav-item" + (qs.status === "solved" ? " is-solved" : qs.status === "locked" ? " is-locked" : "");
+        var pts = qs.status === "solved" ? "+" + qs.earned : qs.status === "locked" ? "0" : qs.value;
+        html += '<button class="' + cls + '" data-action="go" data-id="' + q.id + '"' + (q.id === currentId ? ' aria-current="true"' : "") + ">" +
+          '<span class="status-icon">' + statusIcon(qs) + "</span>" +
+          '<span class="nav-id">' + q.id + "</span>" +
+          '<span class="nav-title">' + U.esc(q.title) + "</span>" +
+          '<span class="nav-pts">' + pts + "</span></button>";
+      });
+      html += "</div>";
+    });
+    return html + "</aside>";
+  }
+
+  function ghostHtml(q, typed) {
+    var pattern = q.pattern;
+    var rest = typed.length < pattern.length ? pattern.slice(typed.length) : "";
+    if (q.free) rest += typed.length <= pattern.length ? "..." : "";
+    return '<span class="typed">' + U.esc(typed) + "</span>" + U.esc(rest);
+  }
+
+  function renderHints(q, qs) {
+    var open = qs.status === "open";
+    var running = S.timer.status === "running";
+    var html = '<div class="hints"><div class="hints-title"><h3>Hints</h3><span class="muted" style="font-size:13px">Each hint costs 15% of this question (' + hintCost(q) + " pts). Hint 2 unlocks after hint 1.</span></div>";
+    [1, 2].forEach(function (level) {
+      var unlocked = qs.hints >= level;
+      var text = unlocked ? qs.hintTexts[level - 1] : "";
+      html += '<div class="hint-card' + (unlocked ? " open" : "") + '"><div class="hint-head"><div><div class="hint-name">Hint ' + level + "</div>";
+      if (unlocked) {
+        html += '<div class="hint-cost">Unlocked, -' + hintCost(q) + " pts</div></div></div>";
+        html += '<div class="hint-text">' + U.esc(text) + "</div>";
+      } else if (!open) {
+        html += '<div class="hint-cost">Not used</div></div></div>';
+      } else {
+        var canOpen = qs.hints === level - 1;
+        var label = canOpen ? "Unlock hint " + level : "Unlock hint 1 first";
+        html += '<div class="hint-cost">Costs ' + hintCost(q) + " pts</div></div>" +
+          '<button class="btn btn-sm" data-action="hint-ask" data-level="' + level + '" data-busy' + (canOpen && running ? "" : " disabled") + ">" + label + "</button></div>";
+        if (hintAsk && hintAsk.id === q.id && hintAsk.level === level) {
+          html += '<div class="hint-confirm">Opening this hint lowers the value of ' + q.id + " by " + hintCost(q) + " points." +
+            '<button class="btn btn-sm btn-primary" data-action="hint" data-level="' + level + '" data-busy>Unlock</button>' +
+            '<button class="btn btn-sm btn-ghost" data-action="hint-cancel">Cancel</button></div>';
+        }
+      }
+      html += "</div>";
+    });
+    return html + "</div>";
+  }
+
+  function renderQuestion() {
+    var q = byId[currentId];
+    var qs = S.questions[q.id];
+    var idx = C.questions.indexOf(q);
+    var running = S.timer.status === "running";
+    var statusTag = qs.status === "solved" ? '<span class="tag tag-ok">Solved</span>'
+      : qs.status === "locked" ? '<span class="tag tag-bad">Locked</span>'
+      : (qs.wrong || qs.hints) ? '<span class="tag tag-warn">In progress</span>' : "";
+    var valueNow = qs.status === "open" ? qs.value : qs.earned;
+    var valueCap = qs.status === "solved" ? "points earned" : qs.status === "locked" ? "points" : "points if solved now";
+    var tier = C.tiers.find(function (t) { return t.key === q.tier; });
+
+    var html = '<section class="card qpanel">' +
+      '<div class="qmeta"><span class="tag tag-ice">' + q.id + "</span><span class=\"tag\">" + U.esc(tierLabel[q.tier]) + '</span><span class="tag">' + U.esc(whereLabel(q.where)) + "</span>" + statusTag + "</div>" +
+      '<div class="qhead"><h2 class="qtitle">' + U.esc(q.title) + "</h2>" +
+      '<div class="qvalue"><div class="now">' + valueNow + '</div><div class="of">' + valueCap + " &middot; max " + q.points + "</div></div></div>" +
+      (tier && tier.note ? '<p class="muted" style="margin-top:8px">' + U.esc(tier.note) + "</p>" : "") +
+      '<div class="qbody">' + paragraphs(q.body) + "</div>";
+
+    if (qs.status === "solved") {
+      html += '<div class="result-box ok"><span class="status-icon">' + U.icons.solved + '</span><div><div class="big">Solved. You earned ' + qs.earned + " points.</div>" +
+        '<div class="sub">' + U.esc(q.question) + (qs.answer ? " Your answer: <code>" + U.esc(qs.answer) + "</code>" : "") + "</div></div></div>";
+    } else if (qs.status === "locked") {
+      html += '<div class="result-box bad"><span class="status-icon">' + U.icons.locked + '</span><div><div class="big">Locked after 3 wrong answers.</div>' +
+        '<div class="sub">This question scores 0 points. Your other points are safe, so keep going.</div></div></div>';
+    } else {
+      var typed = drafts[q.id] || "";
+      html += '<div class="question-box"><div class="q">' + U.esc(q.question) + "</div>" +
+        '<div class="answer-row"><div class="answer-field">' +
+        '<div class="answer-ghost" id="ghost" aria-hidden="true">' + ghostHtml(q, typed) + "</div>" +
+        '<input class="input-answer has-ghost" id="answer" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Your answer" value="' + U.esc(typed) + '"' + (running ? "" : " disabled") + ">" +
+        "</div>" +
+        '<button class="btn btn-primary" data-action="submit" data-busy' + (running ? "" : " disabled") + ">Submit answer</button></div>" +
+        '<div class="answer-help">' + (running
+          ? "The grey shape shows what the answer looks like: every _ is one letter or digit" + (q.free ? ", and ... means the rest can be any length" : "") + ". Type or paste the whole answer, including symbols. Capitals don't matter."
+          : "Press Resume on the timer to answer this question.") + "</div>" +
+        '<div class="strikes"><span class="strike-dots">' +
+        [0, 1, 2].map(function (i) { return '<span class="' + (i < qs.wrong ? "used" : "") + '"></span>'; }).join("") +
+        "</span><span>Wrong answers: " + qs.wrong + " of 3. Each costs 25% (" + wrongCost(q) + " pts). The 3rd one locks the question.</span></div>";
+      var fb = feedback[q.id];
+      html += '<div class="feedback' + (fb ? " show " + fb.kind : "") + '" id="feedback">' + (fb ? U.esc(fb.text) : "") + "</div></div>";
+    }
+
+    html += renderHints(q, qs);
+    html += '<div class="qnav">' +
+      '<button class="btn btn-ghost" data-action="go" data-id="' + (idx > 0 ? C.questions[idx - 1].id : "") + '"' + (idx > 0 ? "" : " disabled") + ">Previous</button>" +
+      '<button class="btn" data-action="go" data-id="' + (idx < C.questions.length - 1 ? C.questions[idx + 1].id : "") + '"' + (idx < C.questions.length - 1 ? "" : " disabled") + ">Next question</button>" +
+      "</div></section>";
+    return html;
+  }
+
+  function renderFinished() {
+    var t = S.totals;
+    return '<section class="card card-pad" style="margin-bottom:20px">' +
+      '<div class="eyebrow">Well done</div><h2 style="margin-top:6px">You finished the CTF</h2>' +
+      '<div class="summary">' +
+      '<div class="mini-stat"><div class="num">' + U.num(t.score) + '</div><div class="cap">final score of ' + U.num(t.max) + "</div></div>" +
+      '<div class="mini-stat"><div class="num">' + U.duration(S.timer.elapsedMs) + '</div><div class="cap">total time</div></div>' +
+      '<div class="mini-stat"><div class="num">' + t.solved + '</div><div class="cap">questions solved</div></div>' +
+      '<div class="mini-stat"><div class="num">' + t.hintsUsed + '</div><div class="cap">hints used</div></div>' +
+      "</div><p class=\"muted\" style=\"margin-top:10px\">Your results are saved. You can still look through the questions below.</p></section>";
+  }
+
+  function renderTabs() {
+    return '<div class="tabs" role="tablist">' +
+      '<button class="tab" role="tab" data-action="tab" data-tab="questions" aria-selected="' + (view === "questions") + '">Questions</button>' +
+      '<button class="tab" role="tab" data-action="tab" data-tab="briefing" aria-selected="' + (view === "briefing") + '">Briefing</button>' +
+      "</div>";
+  }
+
+  function renderTestBanner() {
+    if (mode !== "test") return "";
+    return '<div class="banner"><span>Test mode. This progress is separate from the students and does not appear in their results. You can reset it at any time.</span>' +
+      '<button class="btn btn-sm btn-danger" data-action="reset-ask" data-busy>Reset test progress</button></div>';
+  }
+
+  function renderModal() {
+    if (!modal) return "";
+    if (modal === "finish") {
+      return '<div class="overlay"><div class="card modal"><h2>Finish the CTF?</h2>' +
+        "<p>The timer stops for good and you can't answer any more questions. Your score so far is " + U.num(S.totals.score) + " points with " + S.totals.open + " questions still open.</p>" +
+        '<div class="modal-actions"><button class="btn btn-ghost" data-action="modal-close">Keep playing</button><button class="btn btn-primary" data-action="finish" data-busy>Yes, finish</button></div></div></div>';
+    }
+    if (modal === "reset") {
+      return '<div class="overlay"><div class="card modal"><h2>Reset test progress?</h2>' +
+        "<p>This clears the test player's answers, hints and timer. Student progress is not affected.</p>" +
+        '<div class="modal-actions"><button class="btn btn-ghost" data-action="modal-close">Cancel</button><button class="btn btn-danger" data-action="reset" data-busy>Reset</button></div></div></div>';
+    }
+    return "";
+  }
+
+  function renderPaused() {
+    if (S.timer.status !== "paused" || view !== "questions") return "";
+    return '<div class="overlay"><div class="card modal" style="text-align:center"><div class="eyebrow">Timer paused</div>' +
+      '<h2 style="margin:8px 0 10px">Take a break</h2>' +
+      "<p>The questions are hidden while the timer is paused. Your progress is saved, so you can even close this window and come back later with the same link.</p>" +
+      '<div class="modal-actions" style="justify-content:center"><button class="btn btn-ghost" data-action="tab" data-tab="briefing">Read the briefing</button><button class="btn btn-primary" data-action="resume" data-busy>Resume</button></div></div></div>';
+  }
+
+  function render() {
+    renderTop();
+    var html = '<div class="container">' + renderTestBanner();
+    if (S.timer.status === "not_started") {
+      html += renderBriefing();
+    } else {
+      html += renderTabs();
+      if (view === "briefing") {
+        html += renderBriefing();
+      } else {
+        if (S.timer.status === "finished") html += renderFinished();
+        html += '<div class="layout">' + renderSidebar() + "<div>" + renderQuestion() + "</div></div>";
+      }
+    }
+    html += "</div>" + renderPaused() + renderModal();
+    app.innerHTML = html;
+    bindAnswer();
+    renderBusy();
+  }
+
+  function bindAnswer() {
+    var input = document.getElementById("answer");
+    var ghost = document.getElementById("ghost");
+    if (!input || !ghost) return;
+    var q = byId[currentId];
+    var sync = function () {
+      drafts[q.id] = input.value;
+      ghost.innerHTML = ghostHtml(q, input.value);
+      ghost.scrollLeft = input.scrollLeft;
+    };
+    input.addEventListener("input", sync);
+    input.addEventListener("scroll", function () { ghost.scrollLeft = input.scrollLeft; });
+    input.addEventListener("keyup", function () { ghost.scrollLeft = input.scrollLeft; });
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); submit(); }
+    });
+  }
+
+  function goTo(id) {
+    if (!id || !byId[id]) return;
+    currentId = id;
+    hintAsk = null;
+    view = "questions";
+    render();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function nextOpen(fromId) {
+    var idx = C.questions.findIndex(function (q) { return q.id === fromId; });
+    for (var i = 1; i <= C.questions.length; i++) {
+      var q = C.questions[(idx + i) % C.questions.length];
+      if (S.questions[q.id].status === "open") return q.id;
+    }
+    return null;
+  }
+
+  async function submit() {
+    var q = byId[currentId];
+    var input = document.getElementById("answer");
+    var value = input ? input.value : "";
+    if (!value.trim()) {
+      feedback[q.id] = { kind: "info", text: "Type an answer first." };
+      render();
+      return;
+    }
+    var res = await act("submit", { qid: q.id, answer: value });
+    if (!res) return;
+    if (res.result === "correct") {
+      delete feedback[q.id];
+      delete drafts[q.id];
+      U.toast("Correct. +" + res.questions[q.id].earned + " points on " + q.id + ".");
+      render();
+    } else if (res.result === "locked") {
+      delete drafts[q.id];
+      U.toast(q.id + " is locked after 3 wrong answers.", "bad");
+      var nxt = nextOpen(q.id);
+      if (lockTimer) clearTimeout(lockTimer);
+      if (nxt) lockTimer = setTimeout(function () { goTo(nxt); }, 1600);
+      render();
+    } else {
+      var left = res.questions[q.id].attemptsLeft;
+      feedback[q.id] = { kind: "bad", text: "Not quite. That cost 25% of this question. " + left + (left === 1 ? " attempt" : " attempts") + " left before it locks." };
+      render();
+      var input2 = document.getElementById("answer");
+      if (input2) { input2.focus(); input2.select(); }
+    }
+  }
+
+  app.addEventListener("click", function (e) {
+    var el = e.target.closest("[data-action]");
+    if (!el || el.disabled) return;
+    var a = el.dataset.action;
+    if (a === "reload") { load(); return; }
+    if (a === "start") { act("start").then(function (r) { if (r) { view = "questions"; render(); } }); return; }
+    if (a === "resume") { act("resume").then(function (r) { if (r) { view = "questions"; render(); } }); return; }
+    if (a === "finish") { modal = null; act("finish"); return; }
+    if (a === "finish-ask") { modal = "finish"; render(); return; }
+    if (a === "reset-ask") { modal = "reset"; render(); return; }
+    if (a === "reset") { modal = null; drafts = {}; feedback = {}; currentId = C.questions[0].id; act("reset"); return; }
+    if (a === "modal-close") { modal = null; render(); return; }
+    if (a === "tab") { view = el.dataset.tab; render(); window.scrollTo({ top: 0 }); return; }
+    if (a === "go") { goTo(el.dataset.id); return; }
+    if (a === "submit") { submit(); return; }
+    if (a === "hint-ask") { hintAsk = { id: currentId, level: Number(el.dataset.level) }; render(); return; }
+    if (a === "hint-cancel") { hintAsk = null; render(); return; }
+    if (a === "hint") { var lv = Number(el.dataset.level); hintAsk = null; act("hint", { qid: currentId, level: lv }); return; }
+    if (a === "copy") {
+      var v = el.dataset.value || "";
+      if (navigator.clipboard) navigator.clipboard.writeText(v).then(function () { U.toast("Copied to clipboard."); }, function () { U.toast("Copy failed. Select the text and copy it manually.", "bad"); });
+      return;
+    }
+  });
+
+  topRight.addEventListener("click", function (e) {
+    var el = e.target.closest("[data-action]");
+    if (!el || el.disabled) return;
+    var a = el.dataset.action;
+    if (a === "start") act("start").then(function (r) { if (r) { view = "questions"; render(); } });
+    if (a === "pause") act("pause");
+    if (a === "resume") act("resume").then(function (r) { if (r) { view = "questions"; render(); } });
+    if (a === "finish-ask") { modal = "finish"; render(); }
+  });
+
+  setInterval(function () {
+    var el = document.getElementById("timer-value");
+    if (el && S) el.textContent = U.duration(elapsedNow());
+  }, 1000);
+
+  window.addEventListener("focus", function () {
+    if (S && !busy && !modal) {
+      api.call("state", { token: token }).then(function (res) {
+        if (res && res.ok) { S = res; receivedAt = Date.now(); if (!document.activeElement || document.activeElement.id !== "answer") render(); }
+      });
+    }
+  });
+
+  load();
+})();
