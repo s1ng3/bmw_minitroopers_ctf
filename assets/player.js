@@ -29,6 +29,20 @@
   try { seenTs = Number(localStorage.getItem(seenKey) || 0); } catch (e) { seenTs = 0; }
   var drawer = document.createElement("div");
   document.body.appendChild(drawer);
+  var fab = document.createElement("button");
+  fab.className = "chat-fab hidden";
+  fab.type = "button";
+  document.body.appendChild(fab);
+  fab.addEventListener("click", function () { openMessages(view === "questions" && S && S.timer.status !== "not_started" ? currentId : ""); });
+
+  function renderFab() {
+    if (!S) { fab.classList.add("hidden"); return; }
+    var unread = msgOpen ? 0 : unreadCount();
+    fab.classList.toggle("hidden", msgOpen);
+    fab.classList.toggle("has-unread", unread > 0);
+    fab.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.6A8 8 0 1 1 21 12z"/></svg>' +
+      "<span>Chat with the organizer</span>" + (unread ? '<span class="msg-badge">' + unread + "</span>" : "");
+  }
 
   var byId = {};
   C.questions.forEach(function (q) { byId[q.id] = q; });
@@ -137,6 +151,7 @@
     }
     var done = S.totals.solved + S.totals.locked;
     var unread = msgOpen ? 0 : unreadCount();
+    renderFab();
     topRight.innerHTML =
       '<button class="btn btn-sm btn-round msg-btn" data-action="msg-open">Ask the organizer' + (unread ? '<span class="msg-badge">' + unread + "</span>" : "") + "</button>" +
       '<div class="player-chip">Player <strong>' + U.esc(S.player.name) + "</strong></div>" +
@@ -194,6 +209,7 @@
     sel.addEventListener("change", function () { msgQid = sel.value; });
     if (hadFocus) { ta.focus(); try { ta.setSelectionRange(a, b); } catch (e) {} }
     markSeen();
+    renderFab();
     renderBusy();
   }
 
@@ -687,12 +703,12 @@
     var el = e.target.closest("[data-action]");
     if (!el || el.disabled) return;
     var a = el.dataset.action;
-    if (a === "msg-close") { msgOpen = false; renderDrawer(); renderTop(); }
+    if (a === "msg-close") { msgOpen = false; renderDrawer(); renderTop(); renderFab(); }
     if (a === "msg-send") sendMessage();
   });
 
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape" && msgOpen) { msgOpen = false; renderDrawer(); renderTop(); }
+    if (e.key === "Escape" && msgOpen) { msgOpen = false; renderDrawer(); renderTop(); renderFab(); }
   });
 
   setInterval(function () {
